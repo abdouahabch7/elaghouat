@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULTS, Engine, VIEWS, type Settings } from "./scene/engine";
 import PlanMap from "./components/PlanMap";
-import { WALL, inPoly } from "./scene/layout";
+import { OUED, WALL, inPoly, lineDist } from "./scene/layout";
+import type { House } from "./scene/houses";
 
 const LOOKS = ["Orientalist", "Natural", "Bleached noon", "Albumen 1852"];
 const QUALITY = ["Fast", "Balanced", "Ultra"];
@@ -11,7 +12,13 @@ const fmtHour = (h: number) => {
   return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 };
 
-function placeName(x: number, z: number) {
+function placeName(x: number, z: number, house: House | undefined, feet: number) {
+  if (house) {
+    if (feet > house.roofY - 0.3) return "On the roof terrace — where families sleep on summer nights";
+    if (feet > house.floor + 0.3) return "Climbing the mud-brick stair to the terrace";
+    return house.court ? "Inside a courtyard house — the stair to the roof is in the side gallery" : "Inside a house — the stair along the wall leads to the roof";
+  }
+  if (lineDist(x, z, OUED) < 62) return "The Oued M'zi — too broad and deep to cross";
   if (Math.hypot(x, z - 125) < 9 || Math.hypot(x, z + 120) < 9) return "Passing beneath the town gate";
   if (inPoly(x, z, WALL)) {
     if (Math.hypot(x, z - 2) < 36) return "The market square between the two quarters";
@@ -92,8 +99,8 @@ export default function App() {
       const dx = walking ? Math.sin(en.walker.yaw) : en.controls.target.x - x;
       const dz = walking ? -Math.cos(en.walker.yaw) : en.controls.target.z - z;
       setMode(en.mode);
-      if (walking && placeRef.current) placeRef.current.textContent = placeName(x, z);
-      const cx = Math.max(-500, Math.min(500, x)), cz = Math.max(-600, Math.min(480, z));
+      if (walking && placeRef.current) placeRef.current.textContent = placeName(x, z, en.world?.houseAt(x, z), en.walker.feet);
+      const cx = Math.max(-620, Math.min(540, x)), cz = Math.max(-610, Math.min(610, z));
       marker.current?.setAttribute("transform", `translate(${cx} ${cz}) rotate(${(Math.atan2(dx, -dz) * 180) / Math.PI})`);
       if (fpsRef.current) fpsRef.current.textContent = `${en.stats.fps} fps`;
       if (en.tour) setView(en.tourView);
@@ -138,6 +145,11 @@ export default function App() {
     setMode("walk");
     setTour(false);
   };
+  const visit = () => {
+    engine.current?.visitHouse();
+    setMode("walk");
+    setTour(false);
+  };
   const overview = () => {
     engine.current?.setMode("orbit");
     setMode("orbit");
@@ -157,9 +169,9 @@ export default function App() {
       <div ref={host} className="absolute inset-0 touch-none" />
 
       {load.done && hud && mode === "walk" && !guiding && (
-        <p className="pointer-events-none absolute bottom-52 left-1/2 z-10 w-max max-w-[80%] sm:bottom-16 sm:max-w-[60%] -translate-x-1/2 rounded-full bg-black/35 px-4 py-1.5 text-center text-[11px] text-amber-50/85 backdrop-blur-sm">
-          <span className="hidden sm:inline">W A S D to walk · Shift to run · drag to look around</span>
-          <span className="sm:hidden">Left thumb walks · right thumb looks</span>
+        <p className="pointer-events-none absolute bottom-52 left-1/2 z-10 w-max max-w-[80%] sm:bottom-16 sm:max-w-[44%] -translate-x-1/2 rounded-full bg-black/35 px-4 py-1.5 text-center text-[11px] text-amber-50/85 backdrop-blur-sm">
+          <span className="hidden sm:inline">W A S D to walk · Shift to run · drag to look · every door is open</span>
+          <span className="sm:hidden">Left thumb walks · right thumb looks · every door is open</span>
         </p>
       )}
 
@@ -261,6 +273,9 @@ export default function App() {
                 <button onClick={guide} className="shrink-0 rounded-full border border-white/15 bg-black/35 px-3 py-1.5 font-serif text-xs backdrop-blur-md hover:bg-black/55">
                   {guiding ? "■ Stop guide" : "➜ Guide me into town"}
                 </button>
+                <button onClick={visit} className="shrink-0 rounded-full border border-white/15 bg-black/35 px-3 py-1.5 font-serif text-xs backdrop-blur-md hover:bg-black/55">
+                  🚪 Visit a house
+                </button>
                 <button onClick={() => walk(true)} className="shrink-0 rounded-full border border-white/15 bg-black/35 px-3 py-1.5 font-serif text-xs backdrop-blur-md hover:bg-black/55">
                   ↺ Start of the palms
                 </button>
@@ -292,7 +307,7 @@ export default function App() {
         role="button"
         aria-label="Toggle town plan"
       >
-        <div className={`cursor-pointer overflow-hidden rounded-lg border-2 border-amber-900/80 shadow-2xl ${bigMap ? "aspect-[1040/1120] h-full max-h-[92vh] max-w-full" : "h-full w-full opacity-90"}`}>
+        <div className={`cursor-pointer overflow-hidden rounded-lg border-2 border-amber-900/80 shadow-2xl ${bigMap ? "aspect-[1220/1280] h-full max-h-[92vh] max-w-full" : "h-full w-full opacity-90"}`}>
           <PlanMap ref={marker} large={bigMap} />
         </div>
       </div>

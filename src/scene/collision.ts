@@ -5,7 +5,7 @@
 import type * as THREE from "three";
 
 const CELL = 0.3;
-const X0 = -560, Z0 = -640, X1 = 560, Z1 = 540;
+const X0 = -640, Z0 = -640, X1 = 640, Z1 = 620;
 const W = Math.ceil((X1 - X0) / CELL);
 const D = Math.ceil((Z1 - Z0) / CELL);
 

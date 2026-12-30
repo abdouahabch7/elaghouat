@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mulberry32 } from "./noise";
-import { MOSQUES, ROADS, type P } from "./layout";
+import { MOSQUES, RIVER_Y, ROADS, type P } from "./layout";
 import type { Terrain } from "./terrain";
 
 function ellipsoid(mat: THREE.Material, sx: number, sy: number, sz: number, x: number, y: number, z: number) {
@@ -124,7 +124,7 @@ export function buildLife(terrain: Terrain) {
       // keep to the verge so the middle of the road stays free for the visitor
       const len = Math.hypot(p.dx, p.dz) || 1;
       const x = p.x - (p.dz / len) * 2.6, z = p.z + (p.dx / len) * 2.6;
-      c.g.position.set(x, (Math.abs(p.z) < 125 ? y : H(x, z)) + Math.abs(Math.sin(t * 2.6 + c.o)) * 0.05, z);
+      c.g.position.set(x, Math.max(Math.abs(p.z) < 125 ? y : H(x, z), RIVER_Y - 1.1) + Math.abs(Math.sin(t * 2.6 + c.o)) * 0.05, z);
       c.g.rotation.y = Math.atan2(-p.dz, p.dx);
       c.legs.forEach((l, i) => (l.rotation.z = Math.sin(t * 2.6 + c.o + [0, Math.PI * 0.35, Math.PI, Math.PI * 1.35][i]) * 0.3));
     }
@@ -160,6 +160,10 @@ export function buildWater(terrain: Terrain, uniforms: Record<string, THREE.IUni
         normal = normalize((viewMatrix * vec4(normalize(vec3(-g.x, 1., -g.y)), 0.)).xyz);`,
       );
   };
+  const riverMat = mat.clone();
+  riverMat.color.setRGB(0.035, 0.15, 0.16);
+  riverMat.envMapIntensity = 0.9;
+  riverMat.onBeforeCompile = mat.onBeforeCompile;
   const group = new THREE.Group();
   for (const line of lines) {
     const s = pathSampler(line.pts);
@@ -169,7 +173,7 @@ export function buildWater(terrain: Terrain, uniforms: Record<string, THREE.IUni
       const p = s.at((i / n) * s.total);
       const len = Math.hypot(p.dx, p.dz) || 1;
       const nx = -p.dz / len, nz = p.dx / len;
-      const wob = line.y !== undefined ? 1 + Math.sin(i * 0.23) * 0.45 + Math.sin(i * 0.071) * 0.3 : 1;
+      const wob = 1;
       const y = line.y ?? terrain.height(p.x, p.z) + 0.2;
       pos.push(p.x - nx * line.w * wob, y, p.z - nz * line.w * wob, p.x + nx * line.w * wob, y, p.z + nz * line.w * wob);
       if (i < n) {
@@ -181,7 +185,7 @@ export function buildWater(terrain: Terrain, uniforms: Record<string, THREE.IUni
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setIndex(idx);
     g.computeVertexNormals();
-    const m = new THREE.Mesh(g, mat);
+    const m = new THREE.Mesh(g, line.y !== undefined ? riverMat : mat);
     m.receiveShadow = true;
     group.add(m);
   }

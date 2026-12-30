@@ -1,6 +1,6 @@
 /** First-person walking: keyboard, mouse/touch look, collision, head bob and a guided stroll. */
 import * as THREE from "three";
-import type { Collision } from "./collision";
+import type { World } from "./world";
 import type { P } from "./layout";
 
 const EYE = 1.68;
@@ -21,7 +21,9 @@ export class Walker {
   pitch = 0;
   guiding = false;
   onGuide?: (on: boolean) => void;
-  collision?: Collision;
+  world?: World;
+  /** height of the visitor's feet: terrain, house floor, stair or terrace */
+  feet = 0;
   /** joystick from touch, -1..1 */
   private stick = { x: 0, y: 0 };
   private keys = new Set<string>();
@@ -50,7 +52,8 @@ export class Walker {
     [this.x, this.z] = SPAWN;
     this.yaw = this.headingTo(GUIDE[1]);
     this.pitch = 0.02;
-    this.eyeY = this.height(this.x, this.z) + EYE;
+    this.feet = this.height(this.x, this.z);
+    this.eyeY = this.feet + EYE;
     this.vx = this.vz = 0;
     this.setGuide(false);
   }
@@ -63,9 +66,10 @@ export class Walker {
         const d = Math.hypot(p[0] - this.x, p[1] - this.z);
         if (d < bd) { bd = d; best = i; }
       });
-      if (bd > 45 || best >= GUIDE.length - 1) {
+      if (bd > 45 || best >= GUIDE.length - 1 || this.world?.houseAt(this.x, this.z)) {
         [this.x, this.z] = SPAWN;
-        this.eyeY = this.height(this.x, this.z) + EYE;
+        this.feet = this.height(this.x, this.z);
+        this.eyeY = this.feet + EYE;
         this.yaw = this.headingTo(GUIDE[1]);
         best = 0;
       }
@@ -73,6 +77,17 @@ export class Walker {
     }
     this.guiding = on;
     this.onGuide?.(on);
+  }
+
+  place(x: number, z: number, feet: number, yaw: number) {
+    this.setGuide(false);
+    this.x = x;
+    this.z = z;
+    this.feet = feet;
+    this.eyeY = feet + EYE;
+    this.yaw = yaw;
+    this.pitch = 0;
+    this.vx = this.vz = 0;
   }
 
   private headingTo(p: P) {
@@ -130,16 +145,12 @@ export class Walker {
   };
 
   private tryMove(nx: number, nz: number) {
-    const c = this.collision;
-    const d = Math.hypot(nx - this.x, nz - this.z);
-    if (d < 1e-5) return true;
-    // too steep to climb
-    const ux = (nx - this.x) / d, uz = (nz - this.z) / d;
-    if (this.height(this.x + ux * 0.6, this.z + uz * 0.6) - this.height(this.x, this.z) > 0.7) return false;
-    if (c && !c.free(nx, nz) && c.free(this.x, this.z)) return false;
-    if (Math.abs(nx) > 540 || nz < -620 || nz > 520) return false;
+    if (Math.abs(nx) > 620 || nz < -620 || nz > 600) return false;
+    const y = this.world ? this.world.step(this.x, this.z, this.feet, nx, nz) : this.height(nx, nz);
+    if (y === null) return false;
     this.x = nx;
     this.z = nz;
+    this.feet = y;
     return true;
   }
 
@@ -172,6 +183,7 @@ export class Walker {
         this.vz += ((dz / l) * speed - this.vz) * Math.min(1, dt * 6);
         this.x += this.vx * dt;
         this.z += this.vz * dt;
+        this.feet = this.height(this.x, this.z);
       }
       f = s = 0;
     }
@@ -195,7 +207,7 @@ export class Walker {
     this.speed = Math.hypot(this.vx, this.vz);
     this.bob += dt * this.speed * 1.7;
     const amp = Math.min(1, this.speed / 4) * 0.035;
-    const target = this.height(this.x, this.z) + EYE;
+    const target = this.feet + EYE;
     this.eyeY += (target - this.eyeY) * Math.min(1, dt * 12);
     camera.position.set(this.x, this.eyeY + Math.sin(this.bob * 2) * amp, this.z);
     camera.rotation.set(this.pitch, -this.yaw, Math.sin(this.bob) * amp * 0.08, "YXZ");

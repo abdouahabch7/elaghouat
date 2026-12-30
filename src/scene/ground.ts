@@ -53,7 +53,7 @@ export class GroundDetail {
   private dust: THREE.Points;
   private at = new THREE.Vector2(1e6, 1e6);
 
-  constructor(private terrain: Terrain, private collision: Collision) {
+  constructor(private terrain: Terrain, private collision: Collision, private indoors: (x: number, z: number) => boolean) {
     const rnd = mulberry32(808);
     const make = (geo: THREE.BufferGeometry, mat: THREE.Material, n: number, shadow: boolean) => {
       const m = new THREE.InstancedMesh(geo, mat, n);
@@ -119,7 +119,7 @@ export class GroundDetail {
         const town = inPoly(cx, cz, WALL);
         const garden = town ? 0 : gardenMask(cx, cz);
         const street = STREETS.some((st) => lineDist(cx, cz, st.pts) < st.w / 2);
-        const water = lineDist(cx, cz, CANAL) < 5 || lineDist(cx, cz, OUED) < 40;
+        const water = lineDist(cx, cz, CANAL) < 5 || lineDist(cx, cz, OUED) < 38;
         const nearRoad = ROADS.some((r) => lineDist(cx, cz, r) < 6);
 
         const put = (kind: number, size: number, sy: number, col: [number, number, number], lift = 0, tilt = 0) => {
@@ -127,7 +127,7 @@ export class GroundDetail {
           const ry = rnd() * 6.3;
           const mesh = meshes[kind];
           if (count[kind] >= mesh.instanceMatrix.count) return;
-          if (this.collision.blocked(x, z) || (water && lineDist(x, z, CANAL) < 1.9)) return;
+          if (this.collision.blocked(x, z) || this.indoors(x, z) || (water && lineDist(x, z, CANAL) < 1.9)) return;
           if (kind >= 2 && kind <= 3 && nearRoad && ROADS.some((r) => lineDist(x, z, r) < 3.4)) return;
           q.setFromEuler(e.set((rnd() - 0.5) * tilt, ry, (rnd() - 0.5) * tilt));
           const k = size * fade;

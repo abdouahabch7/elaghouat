@@ -6,11 +6,14 @@ import { Terrain } from "./terrain";
 import { buildTown } from "./town";
 import { buildVegetation } from "./vegetation";
 import { buildLife, buildWater } from "./life";
-import { CANAL, OUED } from "./layout";
+import { CANAL, OUED, RIVER_Y } from "./layout";
 import { Post } from "./post";
 import { Collision } from "./collision";
 import { GroundDetail } from "./ground";
 import { Walker } from "./walker";
+import { World } from "./world";
+import { Interiors } from "./interiors";
+import { toWorld, type House } from "./houses";
 import type { LodSet } from "./lod";
 
 export interface Settings {
@@ -42,6 +45,7 @@ export const VIEWS: View[] = [
   { name: "Market square", pos: [13, 8, 23], target: [-22, 3, -12], note: "Stalls, well and palms between the two quarters" },
   { name: "Gardens & seguia", pos: [6, 4.5, -285], target: [-4, 7, -120], note: "Walled orchards watered by the canal from the Oued M'zi" },
   { name: "Sidi el-Hadj Aïssa", pos: [-398, 34, -108], target: [-230, 18, -30], note: "The founder's white qoubba facing the western walls" },
+  { name: "The great river", pos: [-720, 95, 330], target: [-420, 0, 60], note: "The Oued M'zi encircles the oasis: a natural rampart no traveller on foot can cross" },
   { name: "Casbah of Ben Salem", pos: [-20, 58, 195], target: [-118, 14, 96], note: "Dar Sfah, the khalifa's citadel" },
 ];
 
@@ -61,6 +65,9 @@ export class Engine {
   collision: Collision;
   onGuide?: (on: boolean) => void;
   private ground?: GroundDetail;
+  private interiors?: Interiors;
+  world?: World;
+  private houses: House[] = [];
   private lods: { set: LodSet; r: number[] }[] = [];
   private details: THREE.Mesh[] = [];
   private post!: Post;
@@ -141,7 +148,7 @@ export class Engine {
     this.terrain.erode();
     await step(0.4, "Carving gullies and the bed of the Oued M'zi");
     this.scene.add(this.terrain.buildMesh(tex, this.uniforms));
-    await step(0.6, "Building 700 houses, ramparts, gates and mosques");
+    await step(0.6, "Building hundreds of houses you can enter, ramparts and mosques");
     const town = buildTown(tex, this.uniforms, this.terrain);
     this.scene.add(town.group);
     this.stats.houses = town.count;
@@ -155,7 +162,12 @@ export class Engine {
     await step(0.89, "Laying out the paths you can walk");
     for (const m of [...town.solids, veg.gardenWalls]) this.collision.addGeometry(m.geometry);
     for (const t of veg.trunks) this.collision.circle(t.x, t.z, t.r);
-    this.ground = new GroundDetail(this.terrain, this.collision);
+    this.houses = town.houses;
+    this.world = new World((x, z) => this.terrain.height(x, z), this.collision, this.houses);
+    this.walker.world = this.world;
+    this.interiors = new Interiors(this.houses, { cloth: town.mats.cloth, wood: town.mats.wood, plaster: town.mats.lime, clay: town.mats.pot });
+    this.scene.add(this.interiors.group);
+    this.ground = new GroundDetail(this.terrain, this.collision, (x, z) => !!this.world!.houseAt(x, z));
     this.scene.add(this.ground.group);
     this.details = town.details;
     for (const m of this.details) m.geometry.computeBoundingSphere();
@@ -164,9 +176,8 @@ export class Engine {
       { set: veg.treeLod, r: [26, 48, 85] },
       { set: veg.grassLod, r: [18, 34, 60] },
     ];
-    this.walker.collision = this.collision;
     this.walker.reset();
-    this.scene.add(buildWater(this.terrain, this.uniforms, [{ pts: CANAL, w: 1.3 }, { pts: OUED, w: 9, y: -4.85 }]));
+    this.scene.add(buildWater(this.terrain, this.uniforms, [{ pts: CANAL, w: 1.3 }, { pts: OUED, w: 48, y: RIVER_Y }]));
     await step(0.92, "Seeding volumetric clouds");
     this.post = new Post(this.renderer, this.sky.target.texture, this.uniforms);
 
@@ -286,6 +297,27 @@ export class Engine {
     };
   }
 
+  /** stand the visitor on the threshold of the closest other house */
+  visitHouse() {
+    const w = this.walker;
+    const here = this.world?.houseAt(w.x, w.z);
+    let best: House | undefined, bd = 1e9;
+    for (const h of this.houses) {
+      if (h === here) continue;
+      const [x, z] = toWorld(h, h.doorX, h.d / 2);
+      // prefer a doorway that is ahead of the visitor
+      const ahead = Math.cos(Math.atan2(x - w.x, -(z - w.z)) - w.yaw);
+      const d = Math.hypot(x - w.x, z - w.z) * (1.6 - ahead * 0.6);
+      if (d < bd) { bd = d; best = h; }
+    }
+    if (!best) return;
+    this.setMode("walk");
+    const [x, z] = toWorld(best, best.doorX, best.d / 2 + 0.55);
+    const [tx, tz] = toWorld(best, best.doorX - 0.5, 0);
+    w.place(x, z, best.floor - best.drop, Math.atan2(tx - x, -(tz - z)));
+    this.post?.cut();
+  }
+
   setTour(on: boolean) {
     if (on && this.mode === "walk") this.setMode("orbit");
     this.tour = on;
@@ -339,6 +371,7 @@ export class Engine {
       m.visible = s.center.distanceTo(p) - s.radius < range;
     }
     this.ground?.update(p, this.uniforms.uTime.value);
+    this.interiors?.update(p, this.world!.houseAt(p.x, p.z));
   }
 
   private loop = () => {

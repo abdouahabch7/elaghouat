@@ -1,11 +1,12 @@
 import * as THREE from "three";
 import { Builder, type RGB, type V3 } from "./builder";
-import { clamp, fbm, mulberry32 } from "./noise";
+import { mulberry32 } from "./noise";
 import {
-  CANAL, CASBAH, GATES, MARABOUT, MOSQUES, RIDGE_AXIS, SQUARE, STREETS, SUMMIT_TOWERS, WALL, WALL_TOWERS,
-  inPoly, lineDist, wallDist, type P,
+  CANAL, CASBAH, GATES, MARABOUT, MOSQUES, SQUARE, STREETS, SUMMIT_TOWERS, WALL, WALL_TOWERS,
+  lineDist, wallDist, type P,
 } from "./layout";
-import { addHouseDetails, detailBuilders, type Facade } from "./houseDetails";
+import { addHouseDetails, detailBuilders } from "./houseDetails";
+import { buildShell, planHouses } from "./houses";
 import type { PBR, TextureSet } from "./textures";
 import type { Terrain } from "./terrain";
 
@@ -80,8 +81,6 @@ export function pbrMaterial(t: PBR, uniforms: Record<string, THREE.IUniform>, ex
   return m;
 }
 
-export interface HouseRect { x: number; z: number; w: number; d: number; rot: number; y: number }
-
 const WOOD: RGB = [0.85, 0.78, 0.7];
 const DARK: RGB = [0.07, 0.05, 0.035];
 
@@ -95,13 +94,6 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
   const dark = new Builder(1);
   const pot = new Builder(2);
   const H = (x: number, z: number) => terrain.height(x, z);
-
-  const tint = (): RGB => {
-    const k = 0.78 + rnd() * 0.36;
-    const warm = rnd();
-    if (rnd() < 0.05) return [1.28 * k, 1.3 * k, 1.3 * k];
-    return [k * (1.0 + warm * 0.06), k * (0.97 + warm * 0.02), k * (0.95 - warm * 0.04)];
-  };
 
   const local = (x: number, z: number, rot: number) => {
     const c = Math.cos(rot), s = Math.sin(rot);
@@ -149,128 +141,13 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
     parapet(x, z, w * 0.97, d * 0.97, rot, y1, c);
   };
 
-  /* -------- occupancy grid and houses -------- */
-  const GW = 640, GH = 460, OX = -320, OZ = -230;
-  const occ = new Uint8Array(GW * GH);
-  const cell = (x: number, z: number) => {
-    const i = Math.round(x - OX), j = Math.round(z - OZ);
-    return i < 0 || j < 0 || i >= GW || j >= GH ? -1 : j * GW + i;
-  };
-  for (let j = 0; j < GH; j++)
-    for (let i = 0; i < GW; i++) {
-      const x = OX + i, z = OZ + j;
-      let b = !inPoly(x, z, WALL) || wallDist(x, z) < 4.2;
-      if (!b) b = STREETS.some((s) => lineDist(x, z, s.pts) < s.w / 2);
-      if (!b) b = ((x - SQUARE.c[0]) / SQUARE.rx) ** 2 + ((z - SQUARE.c[1]) / SQUARE.rz) ** 2 < 1;
-      if (!b) b = MOSQUES.some((m) => Math.hypot(x - m.c[0], z - m.c[1]) < 19);
-      if (!b) b = Math.hypot((x - CASBAH.c[0]) / 36, (z - CASBAH.c[1]) / 32) < 1;
-      if (!b) b = SUMMIT_TOWERS.some((t) => Math.hypot(x - t.p[0], z - t.p[1]) < 12 || lineDist(x, z, [t.p, t.spur]) < 3);
-      if (!b) b = GATES.some((g) => Math.hypot(x - g.p[0], z - g.p[1]) < 11);
-      occ[j * GW + i] = b ? 1 : 0;
-    }
-
-  const test = (L: (a: number, b: number) => P, w: number, d: number, mark: boolean) => {
-    for (let a = -w / 2; a <= w / 2; a += 0.7)
-      for (let b = -d / 2; b <= d / 2; b += 0.7) {
-        const p = L(a, b);
-        const c = cell(p[0], p[1]);
-        if (c < 0) return false;
-        if (mark) occ[c] = 1;
-        else if (occ[c]) return false;
-      }
-    return true;
-  };
-
-  const houses: HouseRect[] = [];
-  const facades: Facade[] = [];
-  const axisAng = Math.atan2(RIDGE_AXIS[1], RIDGE_AXIS[0]);
-  for (let attempt = 0; attempt < 90000 && houses.length < 820; attempt++) {
-    const x = -290 + rnd() * 580;
-    const z = -185 + rnd() * 370;
-    const c = cell(x, z);
-    if (c < 0 || occ[c]) continue;
-    const small = attempt > 30000;
-    const w = small ? 4.5 + rnd() * 4 : 8 + rnd() * 7;
-    const d = small ? 4.5 + rnd() * 3.5 : 7.5 + rnd() * 6;
-    // align with contour lines
-    const gx = H(x + 9, z) - H(x - 9, z);
-    const gz = H(x, z + 9) - H(x, z - 9);
-    let rot = Math.hypot(gx, gz) > 1.4 ? Math.atan2(gz, gx) + Math.PI / 2 : axisAng;
-    rot += (rnd() - 0.5) * 0.22 + fbm(x / 60, z / 60, 2) * 0.2;
-    const L = local(x, z, rot);
-    if (!test(L, w + 0.5, d + 0.5, false)) continue;
-    test(L, w, d, true);
-    const { lo, hi } = ground(x, z, w, d, rot);
-    if (hi - lo > 10) continue;
-    houses.push({ x, z, w, d, rot, y: hi });
-    const color = tint();
-    const storeys = rnd() < 0.2 ? 2 : 1;
-    const top = lo + (hi - lo) * 0.45 + 3.1 + rnd() * 0.9 + (storeys - 1) * 2.4;
-    const y0 = lo - 1;
-
-    if (w > 8.8 && d > 8.4) {
-      // courtyard house (wast ed-dar)
-      const t = 2.7 + rnd() * 0.6;
-      const wings: [number, number, number, number][] = [
-        [0, -d / 2 + t / 2, w, t], [0, d / 2 - t / 2, w, t],
-        [-w / 2 + t / 2, 0, t, d - 2 * t], [w / 2 - t / 2, 0, t, d - 2 * t],
-      ];
-      wings.forEach(([lx, lz, ww, wd], i) => {
-        const p = L(lx, lz);
-        const th = top + (rnd() - 0.5) * 0.7 + (i === 0 && rnd() < 0.3 ? 2.2 : 0);
-        block(p[0], p[1], ww, wd, rot, y0, th, color);
-        if (rnd() < 0.18) jar(p[0], th, p[1], 0.8 + rnd() * 0.5);
-      });
-      // courtyard floor
-      const p = L(0, 0);
-      roof.box(p[0], p[1], y0, hi + 0.15, w - 2 * t, d - 2 * t, rot, [0.8, 0.75, 0.7]);
-    } else {
-      block(x, z, w, d, rot, y0, top, color);
-      if (rnd() < 0.35) {
-        const p = L(-w / 2 + 1.5, -d / 2 + 1.5);
-        block(p[0], p[1], 2.6, 2.6, rot, top - 0.1, top + 1.7 + rnd() * 0.5, color);
-        const [fx, fz, fr] = onFace(p[0], p[1], 2.6, 2.6, rot, 2, 0, 0.03);
-        dark.box(fx, fz, top, top + 1.35, 0.8, 0.08, fr, DARK);
-      }
-    }
-    facades.push({ x, z, w, d, rot, top, storeys, color });
-    // palm-wood roof beams poking through the walls
-    if (rnd() < 0.55) {
-      const face = rnd() < 0.5 ? 0 : 2;
-      for (let a = -w / 2 + 0.8; a < w / 2 - 0.5; a += 0.85) {
-        const i = onFace(x, z, w * 0.98, d * 0.98, rot, face, a, -0.1);
-        const o = onFace(x, z, w * 0.98, d * 0.98, rot, face, a, 0.42);
-        wood.beam([i[0], top - 0.45, i[1]], [o[0], top - 0.47, o[1]], 0.07, [0.6, 0.5, 0.4]);
-      }
-    }
-    // rugs and washing hung over the parapet
-    if (rnd() < 0.1) {
-      const face = (rnd() * 4) | 0;
-      const along = (rnd() - 0.5) * (Math.min(w, d) - 2);
-      const cols: RGB[] = [[0.75, 0.12, 0.08], [0.1, 0.16, 0.42], [0.95, 0.92, 0.85], [0.75, 0.5, 0.12], [0.2, 0.1, 0.08]];
-      const col = cols[(rnd() * cols.length) | 0];
-      const [fx, fz, fr] = onFace(x, z, w, d, rot, face, along, 0.06);
-      const width = 0.85 + rnd() * 0.5, low = top - 0.75 - rnd() * 0.55;
-      const trim: RGB = cols[(rnd() * cols.length) | 0];
-      const bands = 11, bh = (top + 0.6 - low) / bands;
-      for (let k = 0; k < bands; k++) {
-        const c2: RGB = k === 0 || k === bands - 1 || k === 5 ? trim : k % 3 === 1 ? [0.85, 0.74, 0.55] : col;
-        cloth.box(fx, fz, low + k * bh, low + (k + 1) * bh, width, 0.06 + (k % 2) * 0.006, fr, c2);
-      }
-      const lc = local(fx, fz, fr);
-      for (let u = -width / 2 + 0.04; u < width / 2; u += 0.07) {
-        const p = lc(u, 0);
-        cloth.box(p[0], p[1], low - 0.09 - rnd() * 0.05, low, 0.025, 0.04, fr, [0.85, 0.76, 0.6]);
-      }
-    }
-    if (rnd() < 0.12) {
-      const [fx, fz] = onFace(x, z, w, d, rot, (rnd() * 4) | 0, (rnd() - 0.5) * 3, 0.55);
-      jar(fx, H(fx, fz), fz, 1 + rnd() * 0.3);
-    }
-  }
+  /* -------- enterable houses -------- */
+  const houses = planHouses(H);
+  const house = { mud: new Builder(4.6), roof: new Builder(5), ceil: new Builder(1.6) };
+  for (const h of houses) buildShell(h, house, rnd);
 
   const detail = detailBuilders();
-  addHouseDetails(facades, detail, H);
+  addHouseDetails(houses, detail, H);
 
   /* -------- ramparts -------- */
   const rampart = (a: P, b: P, height = 4) => {
@@ -692,6 +569,9 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
     group.add(m);
   }
 
+  // the dwellings are walked through analytically, so they stay out of `solids`
+  for (const [b, m] of [[house.mud, mats.mud], [house.roof, mats.roof], [house.ceil, mats.wood]] as const) group.add(...b.tiles(m, 50));
+
   // fine architecture, only drawn when the visitor is close enough to see it
   const detailMats: Record<keyof typeof detail, THREE.Material> = {
     wood: mats.wood, stone: pbrMaterial(tex.rock, uniforms, {}, 0.5), brick: mats.mud, dark: darkMat,
@@ -706,9 +586,8 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
       if (key === "dark" || key === "brick") m.castShadow = false;
       group.add(m);
       details.push(m);
-      if (key === "plaster" || key === "pot") solids.push(m);
     }
   }
 
-  return { group, houses, mats, solids, details, count: clamp(houses.length, 0, 9999) };
+  return { group, houses, mats, solids, details, count: houses.length };
 }

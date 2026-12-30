@@ -14,23 +14,23 @@ const PlanMap = forwardRef<SVGGElement, { large: boolean }>(({ large }, ref) => 
       </text>
     );
   return (
-    <svg viewBox="-520 -620 1040 1120" className="h-full w-full" style={{ fontFamily: "Georgia, serif" }}>
-      <rect x={-520} y={-620} width={1040} height={1120} fill="#e3cfa4" />
+    <svg viewBox="-650 -640 1220 1280" className="h-full w-full" style={{ fontFamily: "Georgia, serif" }}>
+      <rect x={-650} y={-640} width={1220} height={1280} fill="#e3cfa4" />
       {GARDENS.map((g, i) => (
         <ellipse key={i} cx={g.c[0]} cy={g.c[1]} rx={g.rx} ry={g.rz} fill="#93a564" />
       ))}
       {RIDGES.map((r, i) => (
         <ellipse key={i} cx={r.c[0]} cy={r.c[1]} rx={r.len} ry={85} transform={`rotate(53 ${r.c[0]} ${r.c[1]})`} fill="#b7895a" opacity={0.75} />
       ))}
-      <polyline points={pts(OUED)} fill="none" stroke="#cdb27c" strokeWidth={70} />
-      <polyline points={pts(OUED)} fill="none" stroke="#5f8796" strokeWidth={14} />
+      <polyline points={pts(OUED)} fill="none" stroke="#cdb27c" strokeWidth={96} />
+      <polyline points={pts(OUED)} fill="none" stroke="#3f7f96" strokeWidth={68} />
       <polyline points={pts(CANAL)} fill="none" stroke="#3f7486" strokeWidth={6} />
       {ROADS.map((r, i) => (
         <polyline key={i} points={pts(r)} fill="none" stroke="#8a6a43" strokeWidth={5} strokeDasharray="14 9" />
       ))}
       <polygon points={pts(WALL)} fill="#c79a6a" fillOpacity={0.55} stroke="#4a2c16" strokeWidth={8} />
       {STREETS.map((s, i) => (
-        <polyline key={i} points={pts(s.pts)} fill="none" stroke="#f1e2bd" strokeWidth={s.w * 1.4} />
+        <polyline key={i} points={pts(s.pts)} fill="none" stroke="#f1e2bd" strokeWidth={s.w * 1.6} />
       ))}
       <ellipse cx={SQUARE.c[0]} cy={SQUARE.c[1]} rx={SQUARE.rx} ry={SQUARE.rz} fill="#f1e2bd" />
       <rect x={CASBAH.c[0] - 28} y={CASBAH.c[1] - 23} width={56} height={46} fill="#6d3b1f" transform={`rotate(14 ${CASBAH.c[0]} ${CASBAH.c[1]})`} />

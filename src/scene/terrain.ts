@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { clamp, fbm, lerp, mulberry32, ridged, smoothstep } from "./noise";
 import {
-  CANAL, GARDENS, KNOLLS, OUED, RIDGES, RIDGE_AXIS, ROADS, STREETS, WALL, inPoly, lineDist, wallDist,
+  CANAL, GARDENS, KNOLLS, OUED, RIVER_HALF, RIDGES, RIDGE_AXIS, ROADS, STREETS, WALL, inPoly, lineDist, wallDist,
 } from "./layout";
 import type { TextureSet } from "./textures";
 
@@ -19,6 +19,7 @@ export function gardenMask(x: number, z: number) {
     if (inside) return 0;
     m *= smoothstep(9, 24, wallDist(x, z));
     m *= smoothstep(9, 3, ridgeShape(x, z));
+    m *= smoothstep(RIVER_HALF + 2, RIVER_HALF + 14, lineDist(x, z, OUED));
   }
   return m;
 }
@@ -88,12 +89,12 @@ export function baseHeight(x: number, z: number) {
   const gm = gardenMask(x, z);
   if (gm > 0) h = lerp(h, 0.2 + fbm(x / 90, z / 90, 2) * 0.8, gm * 0.92);
 
-  // the Oued M'zi bed
-  if (z < 900) {
+  // the great river bed encircling the oasis
+  if (Math.abs(x) < 680 && Math.abs(z) < 680) {
     const od = lineDist(x, z, OUED);
-    if (od < 90) {
-      const bed = -5.5 + fbm(x / 25, z / 25, 4) * 1.1;
-      h = lerp(h, bed, smoothstep(78 + fbm(x / 60, z / 60) * 30, 24, od));
+    if (od < 58) {
+      const bed = -6.5 + fbm(x / 25, z / 25, 4) * 1.1;
+      h = lerp(h, bed, smoothstep(50 + fbm(x / 60, z / 60) * 8, 26, od));
     }
   }
   // irrigation seguia
@@ -281,7 +282,7 @@ export class Terrain {
         }
         if (Math.abs(x) < 1600 && Math.abs(z) < 1600) {
           for (const r of ROADS) packed = Math.max(packed, smoothstep(6, 2, lineDist(x, z, r) + fbm(x / 12, z / 12) * 2));
-          bed = smoothstep(62, 30, lineDist(x, z, OUED));
+          bed = smoothstep(52, 36, lineDist(x, z, OUED));
         }
         splat.set([clamp(rs / 14, 0, 1), packed, soil, bed], id * 4);
         ero[id] = near ? this.sample(this.delta, x, z) + (this.sample(this.flow, x, z) > 25 ? -0.25 : 0) : 0;
@@ -387,7 +388,7 @@ function terrainMaterial(tex: TextureSet, uniforms: Record<string, THREE.IUnifor
         col = mix(col, earthC, vSplat.y * (1.0 - rockW*0.55));
         col = mix(col, soilC, vSplat.z);
         vec3 bedC = tri(tSand, vWPos, tw, 0.07)*vec3(1.08,1.04,0.98) * (0.8+0.35*tf(vWPos.xz*0.3));
-        float wet = vSplat.w * smoothstep(-4.2, -5.3, vWPos.y);
+        float wet = vSplat.w * smoothstep(-1.5, -2.6, vWPos.y);
         col = mix(col, bedC, vSplat.w);
         col *= 1.0 - wet*0.5;
         // erosion: gullies darkened, sediment fans lightened

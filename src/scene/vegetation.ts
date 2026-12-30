@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Builder, type RGB, type V3 } from "./builder";
 import { fbm, mulberry32 } from "./noise";
-import { CANAL, GARDENS, OUED, ROADS, SQUARE, lineDist, type P } from "./layout";
+import { CANAL, GARDENS, OUED, RIVER_HALF, RIVER_Y, ROADS, SQUARE, WALL, inPoly, lineDist, type P } from "./layout";
 import { gardenMask, type Terrain } from "./terrain";
 import { frondTexture, grassTexture, leafTexture, type TextureSet } from "./textures";
 import { pbrMaterial } from "./town";
@@ -188,9 +188,10 @@ export function buildVegetation(tex: TextureSet, uniforms: Record<string, THREE.
   const bushes: Inst[] = [];
 
   const clear = (x: number, z: number) =>
-    lineDist(x, z, CANAL) > 3.5 && ROADS.every((r) => lineDist(x, z, r) > 5.5) && lineDist(x, z, OUED) > 48;
+    lineDist(x, z, CANAL) > 3.5 && ROADS.every((r) => lineDist(x, z, r) > 5.5) && lineDist(x, z, OUED) > RIVER_HALF + 8;
 
   const palm = (x: number, z: number, s = 0.7 + rnd() * 0.55) => {
+    if (H(x, z) < RIVER_Y + 0.4) return; // never rooted under water
     palmLists[(rnd() * palmsN) | 0].push({ x, y: H(x, z) - 0.25, z, s, r: rnd() * 6.3, tint: 0.8 + rnd() * 0.35 });
   };
 
@@ -213,7 +214,9 @@ export function buildVegetation(tex: TextureSet, uniforms: Record<string, THREE.
     const n = Math.ceil(len / 4.5);
     const rot = Math.atan2(b[1] - a[1], b[0] - a[0]);
     const h = 1.3 + rnd() * 0.7;
+    const gap = n >= 3 ? 1 + ((rnd() * (n - 2)) | 0) : -1;
     for (let i = 0; i < n; i++) {
+      if (i === gap) continue; // a gateway into the orchard
       const t = (i + 0.5) / n;
       const x = a[0] + (b[0] - a[0]) * t, z = a[1] + (b[1] - a[1]) * t;
       if (!clear(x, z)) continue;
@@ -294,19 +297,40 @@ export function buildVegetation(tex: TextureSet, uniforms: Record<string, THREE.
       grass.push({ x, y: H(x, z) - 0.05, z, s: 0.5 + rnd() * 0.6, r: rnd() * 6.3, tint: 0.9 + rnd() * 0.3 });
     }
   }
+  // the oasis forest: a dense belt of palms, pomegranates and reeds lining the inner bank
+  for (let i = 0; i < OUED.length - 1; i++) {
+    const a = OUED[i], b = OUED[i + 1];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    // unit normal pointing to the oasis side of the river
+    let nx = -(b[1] - a[1]) / len, nz = (b[0] - a[0]) / len;
+    if (!inPoly((a[0] + b[0]) / 2 + nx * 20, (a[1] + b[1]) / 2 + nz * 20, OUED)) { nx = -nx; nz = -nz; }
+    const at = (d: number): P => {
+      const t = rnd();
+      return [a[0] + (b[0] - a[0]) * t + nx * d, a[1] + (b[1] - a[1]) * t + nz * d];
+    };
+    const free = (p: P, m: number) =>
+      inPoly(p[0], p[1], OUED) && !inPoly(p[0], p[1], WALL) && lineDist(p[0], p[1], OUED) > RIVER_HALF + m &&
+      lineDist(p[0], p[1], CANAL) > 3.5 && ROADS.every((r) => lineDist(p[0], p[1], r) > 5);
+    for (let k = 0; k < len * 0.42; k++) {
+      const p = at(RIVER_HALF + 6 + rnd() * rnd() * 70);
+      if (!free(p, 5)) continue;
+      if (rnd() < 0.82) palm(p[0], p[1], 0.7 + rnd() * 0.65);
+      else treeLists[rnd() < 0.5 ? 0 : 1].push({ x: p[0], y: H(p[0], p[1]), z: p[1], s: 0.8 + rnd() * 0.6, r: rnd() * 6.3, tint: 0.75 + rnd() * 0.4 });
+    }
+    for (let k = 0; k < len * 0.7; k++) {
+      const p = at(RIVER_HALF - 4 + rnd() * 16);
+      const y = H(p[0], p[1]);
+      if (y < RIVER_Y - 0.3 || lineDist(p[0], p[1], CANAL) < 3 || !ROADS.every((r) => lineDist(p[0], p[1], r) > 5)) continue;
+      grass.push({ x: p[0], y: y - 0.05, z: p[1], s: 1.1 + rnd() * 1.2, r: rnd() * 6.3, tint: 0.7 + rnd() * 0.4 });
+    }
+  }
+
   // thorny scrub on the desert & along the oued
   for (let i = 0; i < 5200; i++) {
     let x: number, z: number;
-    if (i < 1400) {
-      const s = (rnd() * (OUED.length - 3)) | 0;
-      const a = OUED[s + 1], b = OUED[s + 2], t = rnd();
-      x = a[0] + (b[0] - a[0]) * t + (rnd() - 0.5) * 130;
-      z = a[1] + (b[1] - a[1]) * t + (rnd() - 0.5) * 130;
-    } else {
-      x = (rnd() - 0.5) * 2000;
-      z = (rnd() - 0.5) * 2000;
-      if (fbm(x / 130, z / 130) < 0.08) continue;
-    }
+    x = (rnd() - 0.5) * 2000;
+    z = (rnd() - 0.5) * 2000;
+    if (fbm(x / 130, z / 130) < 0.08 || lineDist(x, z, OUED) < RIVER_HALF + 6) continue;
     if (Math.abs(x) < 300 && Math.abs(z) < 200) continue;
     if (gardenMask(x, z) > 0.1 || ROADS.some((r) => lineDist(x, z, r) < 6)) continue;
     bushes.push({ x, y: H(x, z) - 0.15, z, s: 0.4 + rnd() * 0.9, r: rnd() * 6.3, tint: 0.7 + rnd() * 0.5 });
