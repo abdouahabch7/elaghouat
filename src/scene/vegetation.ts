@@ -6,9 +6,11 @@ import { CANAL, GARDENS, OUED, ROADS, SQUARE, lineDist, type P } from "./layout"
 import { gardenMask, type Terrain } from "./terrain";
 import { frondTexture, grassTexture, leafTexture, type TextureSet } from "./textures";
 import { pbrMaterial } from "./town";
+import { LodSet, type Inst } from "./lod";
+import { bladeTuft, detailedCrown, detailedTree, detailedTrunk } from "./models";
 
 /** Gentle wind sway plus light leaking through leaves */
-function foliageMaterial(map: THREE.Texture, uniforms: Record<string, THREE.IUniform>, sway: number) {
+function foliageMaterial(map: THREE.Texture | null, uniforms: Record<string, THREE.IUniform>, sway: number) {
   const m = new THREE.MeshStandardMaterial({
     map, alphaTest: 0.38, side: THREE.DoubleSide, roughness: 0.62, metalness: 0, vertexColors: true, envMapIntensity: 0.8,
   });
@@ -39,33 +41,33 @@ function foliageMaterial(map: THREE.Texture, uniforms: Record<string, THREE.IUni
         totalEmissiveRadiance += diffuseColor.rgb * uSunCol * (0.012 + back*0.11) * vec3(1.0, 1.1, 0.5);`,
       );
   };
+  m.customProgramCacheKey = () => `foliage-${sway}-${map ? 1 : 0}`;
   return m;
 }
 
 function frondGeometry(rnd: () => number) {
-  const b = new Builder(1);
   const pos: number[] = [], uv: number[] = [], col: number[] = [], idx: number[] = [];
-  const N = 22;
+  const N = 26;
   for (let f = 0; f < N; f++) {
     const az = f * 2.39996 + rnd() * 0.3;
     const dead = f >= N - 3;
-    let el = dead ? -1.0 - rnd() * 0.3 : 1.25 - (f / (N - 3)) * 1.45 + (rnd() - 0.5) * 0.25;
+    let el = dead ? -1.0 - rnd() * 0.3 : 1.25 - (f / (N - 3)) * 1.5 + (rnd() - 0.5) * 0.25;
     const len = 3.6 + rnd() * 1.3;
     const c: RGB = dead ? [1.5, 0.82, 0.42] : [0.8 + rnd() * 0.3, 0.9 + rnd() * 0.2, 0.85];
-    const seg = 7;
+    const seg = 5;
     let r = 0.12, y = 0;
     const dx = Math.cos(az), dz = Math.sin(az);
     const start = pos.length / 3;
     for (let i = 0; i <= seg; i++) {
       const t = i / seg;
-      const w = 0.78 * (1 - t * t * 0.45);
+      const w = 0.68 * (1 - t * t * 0.45);
       const fold = 0.3 * (1 - t * 0.6);
       for (const s of [-1, 0, 1]) {
         pos.push(dx * r - dz * s * w, y + (s === 0 ? 0 : fold), dz * r + dx * s * w);
         uv.push(0.5 + s * 0.5, t);
         col.push(...c);
       }
-      el -= (dead ? 0.03 : 0.19) + t * 0.08;
+      el -= (dead ? 0.045 : 0.27) + t * 0.11;
       r += Math.cos(el) * (len / seg);
       y += Math.sin(el) * (len / seg);
     }
@@ -75,7 +77,6 @@ function frondGeometry(rnd: () => number) {
         idx.push(a, a + 1, a + 3, a + 1, a + 4, a + 3);
       }
   }
-  void b;
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
@@ -98,8 +99,8 @@ function frondGeometry(rnd: () => number) {
 
 function trunkGeometry(height: number, lean: number, rnd: () => number) {
   const b = new Builder(1.2);
-  const seg = 8;
-  const rings = 20;
+  const seg = 6;
+  const rings = 10;
   const off = (t: number) => lean * t * t;
   const ring = (i: number): V3[] => {
     const t = i / rings;
@@ -115,10 +116,10 @@ function trunkGeometry(height: number, lean: number, rnd: () => number) {
     for (let j = 0; j < seg; j++) b.quad(a[j], a[(j + 1) % seg], c[(j + 1) % seg], c[j], [k, k * 0.9, k * 0.8]);
   }
   // date clusters
-  for (let d = 0; d < 6; d++) {
+  for (let d = 0; d < 4; d++) {
     const a = rnd() * 6.3;
     const x = lean + Math.cos(a) * 0.55, z = Math.sin(a) * 0.55;
-    b.lathe(x, height - 1, z, [[0.02, 0], [0.2, 0.25], [0.17, 0.55], [0, 0.7]], 6, [2.2, 0.95, 0.2]);
+    b.lathe(x, height - 1, z, [[0.02, 0], [0.2, 0.3], [0, 0.7]], 5, [2.2, 0.95, 0.2]);
     b.beam([x, height - 0.35, z], [lean, height, 0], 0.035, [1.6, 1.0, 0.3]);
   }
   return b.geometry();
@@ -148,14 +149,12 @@ function cardCluster(rnd: () => number, cards: number, rx: number, ry: number, c
   return mergeGeometries(parts)!;
 }
 
-interface Inst { x: number; y: number; z: number; s: number; r: number; tint: number }
-
 function chunked(
   group: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material, list: Inst[], depth?: THREE.Material,
 ) {
   const buckets = new Map<string, Inst[]>();
   for (const i of list) {
-    const k = `${Math.floor(i.x / 180)},${Math.floor(i.z / 180)}`;
+    const k = `${Math.floor(i.x / 130)},${Math.floor(i.z / 130)}`;
     if (!buckets.has(k)) buckets.set(k, []);
     buckets.get(k)!.push(i);
   }
@@ -255,9 +254,29 @@ export function buildVegetation(tex: TextureSet, uniforms: Record<string, THREE.
         if (rnd() < 0.55)
           for (let k = 0; k < 38; k++) {
             const p = at();
-            if (clear(p[0], p[1])) grass.push({ x: p[0], y: H(p[0], p[1]) - 0.05, z: p[1], s: 0.6 + rnd() * 0.8, r: rnd() * 6.3, tint: 0.8 + rnd() * 0.5 });
+            if (clear(p[0], p[1]) && ROADS.every((r) => lineDist(p[0], p[1], r) > 7)) grass.push({ x: p[0], y: H(p[0], p[1]) - 0.05, z: p[1], s: 0.6 + rnd() * 0.8, r: rnd() * 6.3, tint: 0.8 + rnd() * 0.5 });
           }
       }
+  }
+
+  // an avenue of palms along the arrival road, where the visitor sets out
+  const road = ROADS[0];
+  for (let i = 0; i < 4; i++) {
+    const a = road[i], b = road[i + 1];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    for (let d = 3; d < len; d += 8.5) {
+      for (const side of [-1, 1]) {
+        const o = side * (6.2 + rnd() * 2.2);
+        const x = a[0] + ((b[0] - a[0]) * d) / len - ((b[1] - a[1]) / len) * o;
+        const z = a[1] + ((b[1] - a[1]) * d) / len + ((b[0] - a[0]) / len) * o;
+        if (z < -515 || z > -150 || lineDist(x, z, CANAL) < 3 || rnd() < 0.12) continue;
+        palm(x + (rnd() - 0.5) * 2, z + (rnd() - 0.5) * 2, 0.75 + rnd() * 0.45);
+        for (let k = 0; k < 4; k++) {
+          const gx = x + (rnd() - 0.5) * 3.5, gz = z + (rnd() - 0.5) * 3.5;
+          grass.push({ x: gx, y: H(gx, gz) - 0.05, z: gz, s: 0.5 + rnd() * 0.6, r: rnd() * 6.3, tint: 0.9 + rnd() * 0.3 });
+        }
+      }
+    }
   }
 
   // outliers: square, canal banks, scattered palms
@@ -296,23 +315,49 @@ export function buildVegetation(tex: TextureSet, uniforms: Record<string, THREE.
   const frondTex = frondTexture();
   const leafTex = leafTexture();
   const grassTex = grassTexture();
-  const frondMat = foliageMaterial(frondTex, uniforms, 0.09);
-  const leafMat = foliageMaterial(leafTex, uniforms, 0.02);
-  const grassMat = foliageMaterial(grassTex, uniforms, 0.08);
+  const depthFor = (map: THREE.Texture | null) =>
+    new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map, alphaTest: map ? 0.4 : 0, side: THREE.DoubleSide });
+
+  /* ---- close-range models ---- */
+  const nearTrunkMat = pbrMaterial(tex.earth, uniforms, {}, 1);
+  const nearFrondMat = foliageMaterial(null, uniforms, 0.045);
+  const nearTreeLeaf = foliageMaterial(null, uniforms, 0.012);
+  const nearGrass = foliageMaterial(null, uniforms, 0.35);
+  const heights = Array.from({ length: palmsN }, (_, v) => 7 + v * 1.9 + rnd());
+  const leans = Array.from({ length: palmsN }, () => (rnd() - 0.5) * 1.6);
+  const palmNear = heights.map((h, v) => {
+    const crown = detailedCrown(rnd);
+    crown.translate(leans[v], h, 0);
+    return [{ geo: detailedTrunk(h, leans[v], rnd), mat: nearTrunkMat }, { geo: crown, mat: nearFrondMat }];
+  });
+  const treeNear = [0, 1].map((v) => {
+    const t = detailedTree(v, rnd);
+    return [{ geo: t.wood, mat: nearTrunkMat }, { geo: t.leaves, mat: nearTreeLeaf }];
+  });
+  const tuft = bladeTuft(rnd, 90, 0.55, 0.45, [0.08, 0.14, 0.025], [0.42, 0.46, 0.12]);
+
+  const palmLod = new LodSet(palmLists, palmNear, 220);
+  const treeLod = new LodSet(treeLists, treeNear, 130);
+  const grassLod = new LodSet([grass], [[{ geo: tuft, mat: nearGrass }]], 700);
+
+  /* ---- distant models ---- */
+  const palmTrunkFar = palmLod.cull(pbrMaterial(tex.earth, uniforms, { color: new THREE.Color(0.55, 0.55, 0.55) }));
+  const frondMat = palmLod.cull(foliageMaterial(frondTex, uniforms, 0.09));
+  const frondDepth = palmLod.cull(depthFor(frondTex));
+  const trunkDepth = palmLod.cull(depthFor(null));
+  const treeTrunkFar = treeLod.cull(pbrMaterial(tex.earth, uniforms, { color: new THREE.Color(0.55, 0.55, 0.55) }));
+  const leafMat = treeLod.cull(foliageMaterial(leafTex, uniforms, 0.02));
+  const leafDepth = treeLod.cull(depthFor(leafTex));
+  const treeTrunkDepth = treeLod.cull(depthFor(null));
+  const grassMat = grassLod.cull(foliageMaterial(grassTex, uniforms, 0.08));
   const bushMat = foliageMaterial(leafTex, uniforms, 0.02);
   bushMat.color.setRGB(1.5, 1.0, 0.75);
-  const trunkMat = pbrMaterial(tex.wood, uniforms);
-  const depthFor = (map: THREE.Texture) =>
-    new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map, alphaTest: 0.4 });
-  const frondDepth = depthFor(frondTex);
-  const leafDepth = depthFor(leafTex);
+  const bushDepth = depthFor(leafTex);
 
   for (let v = 0; v < palmsN; v++) {
-    const height = 7 + v * 1.9 + rnd();
-    const lean = (rnd() - 0.5) * 1.6;
-    chunked(group, trunkGeometry(height, lean, rnd), trunkMat, palmLists[v]);
+    chunked(group, trunkGeometry(heights[v], leans[v], rnd), palmTrunkFar, palmLists[v], trunkDepth);
     const fronds = frondGeometry(rnd);
-    fronds.translate(lean, height, 0);
+    fronds.translate(leans[v], heights[v], 0);
     // sway is computed around the trunk axis
     chunked(group, fronds, frondMat, palmLists[v], frondDepth);
   }
@@ -322,7 +367,7 @@ export function buildVegetation(tex: TextureSet, uniforms: Record<string, THREE.
     const b = new Builder(1.2);
     b.lathe(0, -0.2, 0, [[0.24, 0], [0.15, 1.2], [0.1, 2.6]], 6, [0.7, 0.6, 0.5]);
     for (let k = 0; k < 4; k++) b.beam([0, 1.2, 0], [Math.cos(k * 1.6) * 1.1, 2.7, Math.sin(k * 1.6) * 1.1], 0.06, [0.7, 0.6, 0.5]);
-    chunked(group, b.geometry(), trunkMat, treeLists[v]);
+    chunked(group, b.geometry(), treeTrunkFar, treeLists[v], treeTrunkDepth);
   }
   const tuftParts = [0, 1.05, 2.1].map((a) => {
     const g = new THREE.PlaneGeometry(1.8, 0.8);
@@ -338,10 +383,18 @@ export function buildVegetation(tex: TextureSet, uniforms: Record<string, THREE.
     return g;
   });
   chunked(group, mergeGeometries(tuftParts)!, grassMat, grass);
-  chunked(group, cardCluster(rnd, 12, 0.9, 0.5, 0.45, 0.85), bushMat, bushes, leafDepth);
+  chunked(group, cardCluster(rnd, 12, 0.9, 0.5, 0.45, 0.85), bushMat, bushes, bushDepth);
+  palmLod.addTo(group);
+  treeLod.addTo(group);
+  grassLod.addTo(group);
 
-  group.add(wall.mesh(pbrMaterial(tex.mud, uniforms)));
+  const gardenWalls = wall.mesh(pbrMaterial(tex.mud, uniforms, {}, 1));
+  group.add(gardenWalls);
 
   const total = palmLists.reduce((s, l) => s + l.length, 0);
-  return { group, palmCount: total };
+  const trunks = [
+    ...palmLists.flat().map((i) => ({ x: i.x, z: i.z, r: 0.32 * i.s })),
+    ...treeLists.flat().map((i) => ({ x: i.x, z: i.z, r: 0.2 * i.s })),
+  ];
+  return { group, palmCount: total, palmLod, treeLod, grassLod, gardenWalls, trunks };
 }

@@ -277,6 +277,7 @@ export class Terrain {
           if (inPoly(x, z, WALL)) packed = 0.85;
           for (const s of STREETS) packed = Math.max(packed, smoothstep(s.w * 0.9, s.w * 0.35, lineDist(x, z, s.pts)));
           soil = gardenMask(x, z);
+          if (soil > 0) soil *= smoothstep(2.6, 4.8, Math.min(...ROADS.map((r) => lineDist(x, z, r))));
         }
         if (Math.abs(x) < 1600 && Math.abs(z) < 1600) {
           for (const r of ROADS) packed = Math.max(packed, smoothstep(6, 2, lineDist(x, z, r) + fbm(x / 12, z / 12) * 2));
@@ -337,7 +338,7 @@ function terrainMaterial(tex: TextureSet, uniforms: Record<string, THREE.IUnifor
         uniform sampler2D tSand, tSandN, tRock, tRockN, tEarth, tEarthN;
         uniform float uPbr, uErosionView;
         varying vec4 vSplat; varying float vEro; varying vec3 vWPos; varying vec3 vWNrm;
-        float th(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+        float th(vec2 p){ vec3 q = fract(vec3(p.xyx)*0.1031); q += dot(q, q.yzx+33.33); return fract((q.x+q.y)*q.z); }
         float tn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
           return mix(mix(th(i),th(i+vec2(1,0)),f.x), mix(th(i+vec2(0,1)),th(i+vec2(1,1)),f.x), f.y); }
         float tf(vec2 p){ return tn(p)*0.55 + tn(p*2.7+11.)*0.3 + tn(p*7.1+5.)*0.15; }
@@ -347,6 +348,12 @@ function terrainMaterial(tex: TextureSet, uniforms: Record<string, THREE.IUnifor
           vec3 a = texture2D(t, p.zy*s).xyz*2.-1.; vec3 b = texture2D(t, p.xz*s).xyz*2.-1.; vec3 c = texture2D(t, p.xy*s).xyz*2.-1.;
           vec3 na = vec3(0., a.y, a.x); vec3 nb = vec3(b.x, 0., b.y); vec3 nc = vec3(c.x, c.y, 0.);
           return (na*w.x + nb*w.y + nc*w.z) * k; }
+        vec2 tg(vec2 p){ float h = tn(p); return vec2(tn(p+vec2(0.12,0.))-h, tn(p+vec2(0.,0.12))-h)/0.12; }
+        // distance to the nearest edge of a cellular pattern (dried mud crust)
+        float crust(vec2 p){ vec2 i=floor(p), f=fract(p); float a=8., b=8.;
+          for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ vec2 g=vec2(float(x),float(y));
+            vec2 o=vec2(th(i+g), th(i+g+19.7)); float d=length(g+o-f); if(d<a){b=a;a=d;} else if(d<b) b=d; }
+          return b-a; }
         vec3 gN; float gRough;`,
       )
       .replace(
@@ -389,11 +396,54 @@ function terrainMaterial(tex: TextureSet, uniforms: Record<string, THREE.IUnifor
 
         gRough = mix(0.96, 0.84, rockW) - wet*0.55;
         float nk = 1.0 - smoothstep(150., 900., dist)*0.7;
-        vec3 n1 = triN(tSandN, vWPos, wn, tw, 0.11, 0.7);
+        vec3 n1 = triN(tSandN, vWPos, wn, tw, 0.11, mix(0.28, 0.7, smoothstep(8.0, 60.0, dist)));
         vec3 n2 = triN(tRockN, vWPos, wn, tw, 0.085, 1.5) + triN(tRockN, vWPos, wn, tw, 0.017, 1.1);
         vec3 n3 = triN(tEarthN, vWPos, wn, tw, 0.16, 0.8);
         vec3 nn = mix(n1, n2, rockW); nn = mix(nn, n3, vSplat.y*(1.0-rockW*0.5));
         gN = normalize(wn + nn*nk*uPbr);
+
+        /* ---- what the sand looks like underfoot ---- */
+        float nearW = (1.0 - smoothstep(14.0, 55.0, dist)) * uPbr;
+        if (nearW > 0.0) {
+          vec2 P = vWPos.xz;
+          float loose = (1.0 - rockW) * (1.0 - vSplat.y) * (1.0 - vSplat.z);
+          float hard = vSplat.y * (1.0 - rockW);
+          vec2 bump = vec2(0.0);
+          // wind ripples with a steep lee face, broken into drifting patches
+          vec2 rd = normalize(vec2(0.45, 1.0));
+          float ph = dot(P, rd)*19.0 + (tn(P*0.8)-0.5)*9.0 + (tn(P*2.6)-0.5)*2.2;
+          float wav = ph + 0.55*sin(ph);
+          float patchy = smoothstep(0.3, 0.62, tn(P*0.16+3.0));
+          float rf = (1.0 - smoothstep(7.0, 30.0, dist)) * patchy * (loose + hard*0.12);
+          bump += rd * cos(wav) * (1.0 + 0.55*cos(ph)) * 0.36 * rf;
+          col *= 1.0 + sin(wav)*0.11*rf;
+          // hollows, scuffs and footfall unevenness
+          bump += tg(P*2.3) * 0.035 + tg(P*8.7) * 0.022;
+          // individual grains and grit
+          vec2 G = mod(P, 61.0);
+          float gf = 1.0 - smoothstep(3.0, 16.0, dist);
+          float g1 = tn(G*70.0), g2 = tn(G*27.0+9.0);
+          col *= 1.0 + ((g1-0.5)*0.34 + (g2-0.5)*0.2) * gf;
+          col *= 1.0 - smoothstep(0.78, 0.9, g2) * 0.16 * gf;
+          col += smoothstep(0.82, 0.9, tn(G*47.0+31.0)) * vec3(0.14,0.11,0.07) * gf * loose;
+          bump += (tg(G*31.0)*0.012 + tg(G*71.0)*0.004) * gf;
+          // cracked crust on trodden earth and in dry patches
+          float cz = max(hard*0.55, loose*(1.0-patchy)) * smoothstep(0.5, 0.68, tn(P*0.31+11.0)) * gf;
+          cz *= 0.4;
+          if (cz > 0.01) {
+            float c = crust(G*5.5 + vec2(tn(G*5.0), tn(G*5.0+5.0))*0.25);
+            col *= 1.0 - (1.0-smoothstep(0.01, 0.05, c))*0.34*cz;
+            col *= 1.0 + smoothstep(0.08, 0.3, c)*0.07*cz;
+          }
+          // irrigation furrows in the orchard soil
+          if (vSplat.z > 0.01) {
+            vec2 fd = vec2(0.8, 0.6);
+            float fp = dot(P, fd)*8.5 + tn(P*1.3)*1.6;
+            bump += fd * cos(fp) * 0.3 * vSplat.z;
+            col *= 1.0 + sin(fp)*0.14*vSplat.z;
+          }
+          gN = normalize(gN + vec3(-bump.x, 0.0, -bump.y) * nearW);
+        }
         col = mix(mix(vec3(0.42,0.31,0.19), vec3(0.25,0.2,0.16), rockW), col, uPbr);
 
         if (uErosionView > 0.5) {

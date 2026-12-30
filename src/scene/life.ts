@@ -1,33 +1,7 @@
 import * as THREE from "three";
-import { Builder, type RGB } from "./builder";
 import { mulberry32 } from "./noise";
-import { MOSQUES, ROADS, SQUARE, STREETS, type P } from "./layout";
+import { MOSQUES, ROADS, type P } from "./layout";
 import type { Terrain } from "./terrain";
-
-const ROBES: RGB[] = [[0.56, 0.5, 0.39], [0.42, 0.34, 0.23], [0.62, 0.59, 0.51], [0.2, 0.12, 0.07], [0.05, 0.07, 0.17], [0.36, 0.06, 0.035], [0.3, 0.22, 0.13], [0.08, 0.055, 0.045]];
-
-/** A person in a hooded burnous. Local +x of `rot` is across the shoulders. */
-function figure(b: Builder, x: number, y: number, z: number, robe: RGB, s: number, rot = 0) {
-  const cs = Math.cos(rot), sn = Math.sin(rot);
-  const at = (lx: number, ly: number, lz: number): [number, number, number] => [
-    x + (lx * cs - lz * sn) * s, y + ly * s, z + (lx * sn + lz * cs) * s,
-  ];
-  const k = (m: number): RGB => [robe[0] * m, robe[1] * m, robe[2] * m];
-  const skin: RGB = [0.3, 0.16, 0.09];
-  // gandoura, then the cloak over the shoulders
-  b.lathe(x, y + 0.1 * s, z, [[0.25 * s, 0], [0.19 * s, 0.55 * s], [0.17 * s, 0.95 * s], [0.2 * s, 1.3 * s], [0, 1.45 * s]], 10, k(0.82), 0.75, 1, 0.7, rot);
-  b.lathe(x, y + 0.55 * s, z, [[0.31 * s, 0], [0.29 * s, 0.4 * s], [0.3 * s, 0.75 * s], [0.22 * s, 0.9 * s], [0.08 * s, 1.0 * s], [0, 1.01 * s]], 10, robe, 0.85, 1, 0.66, rot);
-  for (const side of [-1, 1]) {
-    b.beam(at(side * 0.1, 0, 0), at(side * 0.09, 0.3, 0), 0.05 * s, skin);
-    b.beam(at(side * 0.1, 0.02, 0), at(side * 0.1, 0.02, 0.14), 0.045 * s, [0.3, 0.2, 0.1]);
-    b.beam(at(side * 0.25, 1.35, 0), at(side * 0.33, 0.95, 0.05), 0.065 * s, robe);
-    b.beam(at(side * 0.33, 0.95, 0.05), at(side * 0.31, 0.76, 0.12), 0.032 * s, skin);
-  }
-  b.lathe(x, y + 1.52 * s, z, [[0, 0], [0.085 * s, 0.04 * s], [0.11 * s, 0.12 * s], [0.09 * s, 0.22 * s], [0, 0.25 * s]], 9, skin);
-  const h = at(0, 0, -0.04);
-  b.lathe(h[0], y + 1.6 * s, h[2], [[0.14 * s, 0], [0.14 * s, 0.11 * s], [0.1 * s, 0.19 * s], [0, 0.23 * s]], 10, k(1.08));
-  b.beam(at(0, 1.66, -0.1), at(0, 1.25, -0.22), 0.07 * s, robe);
-}
 
 function ellipsoid(mat: THREE.Material, sx: number, sy: number, sz: number, x: number, y: number, z: number) {
   const m = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), mat);
@@ -103,35 +77,6 @@ export function buildLife(terrain: Terrain) {
   const rnd = mulberry32(555);
   const group = new THREE.Group();
   const H = (x: number, z: number) => terrain.height(x, z);
-  const cloth = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
-  const robe = () => ROBES[(Math.pow(rnd(), 1.3) * ROBES.length) | 0];
-
-  // standing / seated people
-  const still = new Builder(1);
-  for (let i = 0; i < 130; i++) {
-    const a = rnd() * 6.3, r = Math.sqrt(rnd()) * 0.92;
-    let x = SQUARE.c[0] + Math.cos(a) * r * SQUARE.rx, z = SQUARE.c[1] + Math.sin(a) * r * SQUARE.rz;
-    if (i > 80) {
-      const s = STREETS[(rnd() * 4) | 0].pts;
-      const p = pathSampler(s).at(rnd() * pathSampler(s).total);
-      x = p.x + (rnd() - 0.5) * 3;
-      z = p.z + (rnd() - 0.5) * 3;
-    }
-    figure(still, x, H(x, z) - (rnd() < 0.18 ? 0.55 : 0.02), z, robe(), 0.92 + rnd() * 0.16, rnd() * 6.3);
-  }
-  group.add(still.mesh(cloth));
-
-  // walkers
-  const walkers: { m: THREE.Mesh; path: ReturnType<typeof pathSampler>; o: number; v: number; side: number }[] = [];
-  for (let i = 0; i < 34; i++) {
-    const b = new Builder(1);
-    figure(b, 0, 0, 0, robe(), 0.92 + rnd() * 0.14);
-    const m = b.mesh(cloth);
-    group.add(m);
-    const line = i < 22 ? STREETS[i % 3].pts : ROADS[i % 2].slice(0, 4);
-    walkers.push({ m, path: pathSampler(line), o: rnd() * 1000, v: (0.7 + rnd() * 0.6) * (rnd() < 0.5 ? -1 : 1), side: (rnd() - 0.5) * 3 });
-  }
-
   // caravans
   const camels: { g: THREE.Group; legs: THREE.Group[]; path: ReturnType<typeof pathSampler>; o: number; v: number }[] = [];
   const caravan = (road: P[], n: number, start: number, v: number) => {
@@ -140,13 +85,6 @@ export function buildLife(terrain: Terrain) {
       const c = makeCamel(rnd, i > 0);
       group.add(c.g);
       camels.push({ ...c, path, o: start + i * 4.6 + rnd(), v });
-      const b = new Builder(1);
-      if (i % 3 === 0) {
-        figure(b, 2.6, 0, 0.7, robe(), 1);
-        const m = b.mesh(cloth);
-        c.g.add(m);
-        m.scale.setScalar(1 / 1.08);
-      }
     }
   };
   caravan([...ROADS[0]].reverse(), 9, 560, 1.0);
@@ -179,22 +117,14 @@ export function buildLife(terrain: Terrain) {
   }
 
   const update = (t: number) => {
-    for (const w of walkers) {
-      const L = w.path.total;
-      const raw = (((w.o + t * Math.abs(w.v)) % (2 * L)) + 2 * L) % (2 * L);
-      const d = raw < L ? raw : 2 * L - raw;
-      const p = w.path.at(d);
-      const len = Math.hypot(p.dx, p.dz) || 1;
-      const x = p.x - (p.dz / len) * w.side, z = p.z + (p.dx / len) * w.side;
-      w.m.position.set(x, H(x, z) + Math.abs(Math.sin(t * 5 + w.o)) * 0.04, z);
-      const dir = (raw < L ? 1 : -1);
-      w.m.rotation.y = Math.atan2(p.dx * dir, p.dz * dir);
-    }
     for (const c of camels) {
-      const d = (c.o + t * c.v) % c.path.total;
+      const d = (c.o + t * c.v) % Math.max(1, c.path.total - 40);
       const p = c.path.at(d);
       const y = H(p.x, p.z);
-      c.g.position.set(p.x, y + Math.abs(Math.sin(t * 2.6 + c.o)) * 0.05, p.z);
+      // keep to the verge so the middle of the road stays free for the visitor
+      const len = Math.hypot(p.dx, p.dz) || 1;
+      const x = p.x - (p.dz / len) * 2.6, z = p.z + (p.dx / len) * 2.6;
+      c.g.position.set(x, (Math.abs(p.z) < 125 ? y : H(x, z)) + Math.abs(Math.sin(t * 2.6 + c.o)) * 0.05, z);
       c.g.rotation.y = Math.atan2(-p.dz, p.dx);
       c.legs.forEach((l, i) => (l.rotation.z = Math.sin(t * 2.6 + c.o + [0, Math.PI * 0.35, Math.PI, Math.PI * 1.35][i]) * 0.3));
     }
@@ -213,7 +143,7 @@ export function buildLife(terrain: Terrain) {
 
 /** Water of the oued and the seguia */
 export function buildWater(terrain: Terrain, uniforms: Record<string, THREE.IUniform>, lines: { pts: P[]; w: number; y?: number }[]) {
-  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.04, 0.055, 0.04), roughness: 0.05, metalness: 0, envMapIntensity: 0.85 });
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.04, 0.055, 0.04), roughness: 0.08, metalness: 0, envMapIntensity: 0.5 });
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = uniforms.uTime;
     sh.vertexShader = sh.vertexShader
@@ -240,7 +170,7 @@ export function buildWater(terrain: Terrain, uniforms: Record<string, THREE.IUni
       const len = Math.hypot(p.dx, p.dz) || 1;
       const nx = -p.dz / len, nz = p.dx / len;
       const wob = line.y !== undefined ? 1 + Math.sin(i * 0.23) * 0.45 + Math.sin(i * 0.071) * 0.3 : 1;
-      const y = line.y ?? terrain.height(p.x, p.z) + 0.55;
+      const y = line.y ?? terrain.height(p.x, p.z) + 0.2;
       pos.push(p.x - nx * line.w * wob, y, p.z - nz * line.w * wob, p.x + nx * line.w * wob, y, p.z + nz * line.w * wob);
       if (i < n) {
         const a = i * 2;

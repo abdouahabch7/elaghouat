@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULTS, Engine, VIEWS, type Settings } from "./scene/engine";
 import PlanMap from "./components/PlanMap";
+import { WALL, inPoly } from "./scene/layout";
 
 const LOOKS = ["Orientalist", "Natural", "Bleached noon", "Albumen 1852"];
 const QUALITY = ["Fast", "Balanced", "Ultra"];
@@ -9,6 +10,16 @@ const fmtHour = (h: number) => {
   const m = Math.round(h * 60);
   return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 };
+
+function placeName(x: number, z: number) {
+  if (Math.hypot(x, z - 125) < 9 || Math.hypot(x, z + 120) < 9) return "Passing beneath the town gate";
+  if (inPoly(x, z, WALL)) {
+    if (Math.hypot(x, z - 2) < 36) return "The market square between the two quarters";
+    return "In the lanes of the ksar, among walls of sun-dried brick";
+  }
+  if (z < -135) return z < -420 ? "The start of the palms — follow the caravan road south" : "In the shade of the northern palm gardens";
+  return "Outside the walls of El-Aghouat";
+}
 
 function Slider(p: { label: string; value: number; min: number; max: number; step: number; show: string; onChange: (v: number) => void }) {
   return (
@@ -39,6 +50,7 @@ export default function App() {
   const engine = useRef<Engine | null>(null);
   const marker = useRef<SVGGElement>(null);
   const fpsRef = useRef<HTMLSpanElement>(null);
+  const placeRef = useRef<HTMLParagraphElement>(null);
   const [load, setLoad] = useState({ p: 0, label: "Preparing", done: false, error: "" });
   const [s, setS] = useState<Settings>(DEFAULTS);
   const [view, setView] = useState(0);
@@ -46,6 +58,8 @@ export default function App() {
   const [panel, setPanel] = useState(false);
   const [bigMap, setBigMap] = useState(false);
   const [hud, setHud] = useState(true);
+  const [mode, setMode] = useState<"walk" | "orbit">("walk");
+  const [guiding, setGuiding] = useState(false);
 
   useEffect(() => {
     let e: Engine;
@@ -57,13 +71,28 @@ export default function App() {
     }
     engine.current = e;
     e.onUserMove = () => setTour(false);
+    e.onGuide = setGuiding;
+    (window as unknown as { engine: Engine }).engine = e;
     let last = 0;
+    let slow = 0, lowered = false;
     e.onFrame = (en) => {
       const now = performance.now();
       if (now - last < 100) return;
       last = now;
+      // drop to the light preset once if this machine struggles
+      if (!lowered && en.stats.fps > 0) {
+        slow = en.stats.fps < 24 ? slow + 1 : 0;
+        if (slow > 50) {
+          lowered = true;
+          setS((v) => ({ ...v, quality: 0 }));
+        }
+      }
       const { x, z } = en.camera.position;
-      const dx = en.controls.target.x - x, dz = en.controls.target.z - z;
+      const walking = en.mode === "walk";
+      const dx = walking ? Math.sin(en.walker.yaw) : en.controls.target.x - x;
+      const dz = walking ? -Math.cos(en.walker.yaw) : en.controls.target.z - z;
+      setMode(en.mode);
+      if (walking && placeRef.current) placeRef.current.textContent = placeName(x, z);
       const cx = Math.max(-500, Math.min(500, x)), cz = Math.max(-600, Math.min(480, z));
       marker.current?.setAttribute("transform", `translate(${cx} ${cz}) rotate(${(Math.atan2(dx, -dz) * 180) / Math.PI})`);
       if (fpsRef.current) fpsRef.current.textContent = `${en.stats.fps} fps`;
@@ -101,6 +130,22 @@ export default function App() {
     engine.current?.setTour(false);
     engine.current?.flyTo(i);
   };
+  const walk = (restart = false) => {
+    const e = engine.current;
+    if (!e) return;
+    if (restart) e.walker.reset();
+    e.setMode("walk");
+    setMode("walk");
+    setTour(false);
+  };
+  const overview = () => {
+    engine.current?.setMode("orbit");
+    setMode("orbit");
+  };
+  const guide = () => {
+    walk();
+    engine.current?.walker.setGuide(!guiding);
+  };
   const toggleTour = () => {
     const next = !tour;
     setTour(next);
@@ -110,6 +155,13 @@ export default function App() {
   return (
     <div className="fixed inset-0 overflow-hidden bg-[#140d07] text-amber-50 select-none">
       <div ref={host} className="absolute inset-0 touch-none" />
+
+      {load.done && hud && mode === "walk" && !guiding && (
+        <p className="pointer-events-none absolute bottom-52 left-1/2 z-10 w-max max-w-[80%] sm:bottom-16 sm:max-w-[60%] -translate-x-1/2 rounded-full bg-black/35 px-4 py-1.5 text-center text-[11px] text-amber-50/85 backdrop-blur-sm">
+          <span className="hidden sm:inline">W A S D to walk · Shift to run · drag to look around</span>
+          <span className="sm:hidden">Left thumb walks · right thumb looks</span>
+        </p>
+      )}
 
       {!load.done && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-b from-[#2a1a0e] to-[#0e0905] px-6 text-center">
@@ -137,10 +189,14 @@ export default function App() {
 
       {load.done && hud && (
         <>
-          <header className="pointer-events-none absolute top-0 left-0 z-10 p-4 [text-shadow:0_1px_8px_rgba(0,0,0,.8)] sm:p-6">
+          <header className="pointer-events-none absolute top-0 left-0 z-10 p-4 pt-14 [text-shadow:0_1px_8px_rgba(0,0,0,.8)] sm:p-6">
             <p className="text-[10px] tracking-[0.4em] text-amber-200/90">SAHARAN ATLAS · AUTUMN 1852</p>
             <h1 className="font-serif text-3xl sm:text-4xl">El-Aghouat</h1>
-            <p className="mt-1 max-w-xs font-serif text-xs italic text-amber-50/80 sm:text-sm">{VIEWS[view].note}</p>
+            {mode === "walk" ? (
+              <p key="walk" ref={placeRef} className="mt-1 max-w-xs font-serif text-xs italic text-amber-50/80 sm:text-sm" />
+            ) : (
+              <p key="orbit" className="mt-1 max-w-xs font-serif text-xs italic text-amber-50/80 sm:text-sm">{VIEWS[view].note}</p>
+            )}
           </header>
 
           <div className="absolute top-3 right-3 z-10 flex max-h-[calc(100%-6rem)] flex-col items-end gap-2">
@@ -186,7 +242,7 @@ export default function App() {
                   </div>
                 </div>
                 <p className="border-t border-white/10 pt-2 text-[10px] leading-relaxed text-amber-100/45">
-                  Drag to orbit · right-drag to pan · scroll to zoom · WASD/QE to travel (Shift faster) · H hides the interface ·{" "}
+                  On foot: WASD / arrows, Shift to run, drag to look, double-click to lock the mouse. Overview: drag to orbit, right-drag to pan, scroll to zoom. H hides the interface ·{" "}
                   <span ref={fpsRef} />
                 </p>
               </div>
@@ -194,7 +250,26 @@ export default function App() {
           </div>
 
           <nav className="absolute right-0 bottom-0 left-0 z-10 flex gap-2 overflow-x-auto bg-gradient-to-t from-black/60 to-transparent p-3 pt-8 sm:left-48">
-            {VIEWS.map((v, i) => (
+            <button
+              onClick={() => walk()}
+              className={`shrink-0 rounded-full border px-3 py-1.5 font-serif text-xs backdrop-blur-md transition ${mode === "walk" ? "border-amber-300 bg-amber-500/40" : "border-white/15 bg-black/35 hover:bg-black/55"}`}
+            >
+              🚶 Walk
+            </button>
+            {mode === "walk" && (
+              <>
+                <button onClick={guide} className="shrink-0 rounded-full border border-white/15 bg-black/35 px-3 py-1.5 font-serif text-xs backdrop-blur-md hover:bg-black/55">
+                  {guiding ? "■ Stop guide" : "➜ Guide me into town"}
+                </button>
+                <button onClick={() => walk(true)} className="shrink-0 rounded-full border border-white/15 bg-black/35 px-3 py-1.5 font-serif text-xs backdrop-blur-md hover:bg-black/55">
+                  ↺ Start of the palms
+                </button>
+                <button onClick={overview} className="shrink-0 rounded-full border border-white/15 bg-black/35 px-3 py-1.5 font-serif text-xs backdrop-blur-md hover:bg-black/55">
+                  🦅 Overview
+                </button>
+              </>
+            )}
+            {mode === "orbit" && VIEWS.map((v, i) => (
               <button
                 key={v.name}
                 onClick={() => go(i)}

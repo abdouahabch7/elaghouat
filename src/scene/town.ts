@@ -5,10 +5,11 @@ import {
   CANAL, CASBAH, GATES, MARABOUT, MOSQUES, RIDGE_AXIS, SQUARE, STREETS, SUMMIT_TOWERS, WALL, WALL_TOWERS,
   inPoly, lineDist, wallDist, type P,
 } from "./layout";
+import { addHouseDetails, detailBuilders, type Facade } from "./houseDetails";
 import type { PBR, TextureSet } from "./textures";
 import type { Terrain } from "./terrain";
 
-export function pbrMaterial(t: PBR, uniforms: Record<string, THREE.IUniform>, extra: THREE.MeshStandardMaterialParameters = {}) {
+export function pbrMaterial(t: PBR, uniforms: Record<string, THREE.IUniform>, extra: THREE.MeshStandardMaterialParameters = {}, detail = 0) {
   const m = new THREE.MeshStandardMaterial({
     map: t.map, normalMap: t.normalMap, roughnessMap: t.roughnessMap,
     roughness: 1, metalness: 0, vertexColors: true, ...extra,
@@ -16,6 +17,7 @@ export function pbrMaterial(t: PBR, uniforms: Record<string, THREE.IUniform>, ex
   m.normalScale.set(1.1, 1.1);
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uPbr = uniforms.uPbr;
+    sh.uniforms.uDetail = { value: detail };
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vWp;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvWp = (modelMatrix*vec4(position,1.)).xyz;");
@@ -23,8 +25,8 @@ export function pbrMaterial(t: PBR, uniforms: Record<string, THREE.IUniform>, ex
       .replace(
         "#include <common>",
         `#include <common>
-        uniform float uPbr; varying vec3 vWp;
-        float bh(vec3 p){ return fract(sin(dot(p, vec3(12.9,78.2,37.7)))*43758.5453); }
+        uniform float uPbr, uDetail; varying vec3 vWp;
+        float bh(vec3 p){ p = fract(mod(p, 289.0)*0.1031); p += dot(p, p.zyx+31.32); return fract((p.x+p.y)*p.z); }
         float bn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
           return mix(mix(mix(bh(i),bh(i+vec3(1,0,0)),f.x), mix(bh(i+vec3(0,1,0)),bh(i+vec3(1,1,0)),f.x), f.y),
                      mix(mix(bh(i+vec3(0,0,1)),bh(i+vec3(1,0,1)),f.x), mix(bh(i+vec3(0,1,1)),bh(i+vec3(1,1,1)),f.x), f.y), f.z); }`,
@@ -39,7 +41,17 @@ export function pbrMaterial(t: PBR, uniforms: Record<string, THREE.IUniform>, ex
         #endif
         // weathering: large blotches and vertical rain streaks
         float w1 = bn(vWp*0.23); float w2 = bn(vec3(vWp.x*2.1, vWp.y*0.18, vWp.z*2.1));
-        diffuseColor.rgb *= mix(1.0, (0.8 + 0.4*w1) * (0.93 + 0.14*w2), uPbr);`,
+        diffuseColor.rgb *= mix(1.0, (0.8 + 0.4*w1) * (0.93 + 0.14*w2), uPbr);
+        // close-up: hairline cracks, grit and chopped straw in the render
+        float near = (1.0 - smoothstep(10.0, 38.0, length(vViewPosition))) * uDetail * uPbr;
+        if (near > 0.0) {
+          vec3 q = vWp + vec3(bn(vWp*5.0), bn(vWp*5.0+7.0), bn(vWp*5.0+13.0))*0.22;
+          float cr = 1.0 - smoothstep(0.004, 0.022, abs(bn(q*1.9)-0.5));
+          cr *= smoothstep(0.52, 0.7, bn(vWp*0.6+3.0));
+          float grit = bn(vWp*38.0);
+          float straw = step(0.8, bn(vec3(vWp.x*70.0, vWp.y*16.0, vWp.z*70.0)));
+          diffuseColor.rgb *= 1.0 + near*((grit-0.5)*0.3 + straw*0.22 - cr*0.28);
+        }`,
       )
       .replace(
         "#include <roughnessmap_fragment>",
@@ -54,7 +66,15 @@ export function pbrMaterial(t: PBR, uniforms: Record<string, THREE.IUniform>, ex
           vec3 mapN = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
           mapN.xy *= normalScale * uPbr;
           normal = normalize(tbn * mapN);
-        #endif`,
+        #endif
+        // trowelled, lumpy render relief visible from arm's length
+        if (near > 0.0) {
+          float hh = (bn(vWp*7.0)*0.022 + bn(vWp*23.0)*0.007 + bn(vWp*61.0)*0.0022) * near;
+          vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
+          vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
+          float det = dot(sx, r1);
+          normal = normalize(abs(det)*normal - sign(det)*(dFdx(hh)*r1 + dFdy(hh)*r2));
+        }`,
       );
   };
   return m;
@@ -107,27 +127,6 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
     const sign = face === 0 || face === 3 ? -1 : 1;
     const p = face % 2 === 0 ? L(along, sign * (half + out)) : L(sign * (half + out), along);
     return [p[0], p[1], face % 2 === 0 ? rot : rot + Math.PI / 2];
-  };
-
-  const door = (x: number, z: number, w: number, d: number, rot: number, face: number, along: number, scale = 1) => {
-    const [fx, fz, fr] = onFace(x, z, w, d, rot, face, along, 0.03);
-    const y = H(fx, fz);
-    dark.box(fx, fz, y - 0.4, y + 1.85 * scale, 1.2 * scale, 0.1, fr, DARK);
-    const [px, pz] = onFace(x, z, w, d, rot, face, along, 0.09);
-    wood.box(px, pz, y - 0.3, y + 1.7 * scale, 0.96 * scale, 0.07, fr, [0.7, 0.62, 0.52]);
-    wood.box(px, pz, y + 1.82 * scale, y + 2.05 * scale, 1.55 * scale, 0.22, fr, WOOD);
-  };
-
-  const windows = (x: number, z: number, w: number, d: number, rot: number, y: number, n: number) => {
-    for (let i = 0; i < n; i++) {
-      const face = (rnd() * 4) | 0;
-      const len = face % 2 === 0 ? w : d;
-      const along = (rnd() - 0.5) * (len - 1.4);
-      const [fx, fz, fr] = onFace(x, z, w, d, rot, face, along, 0.02);
-      const s = 0.26 + rnd() * 0.26;
-      dark.box(fx, fz, y, y + s * 1.25, s, 0.09, fr, DARK);
-      wood.box(fx, fz, y + s * 1.25, y + s * 1.25 + 0.1, s + 0.3, 0.16, fr, WOOD);
-    }
   };
 
   const parapet = (x: number, z: number, w: number, d: number, rot: number, y: number, c: RGB, h = 0.55) => {
@@ -183,6 +182,7 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
   };
 
   const houses: HouseRect[] = [];
+  const facades: Facade[] = [];
   const axisAng = Math.atan2(RIDGE_AXIS[1], RIDGE_AXIS[0]);
   for (let attempt = 0; attempt < 90000 && houses.length < 820; attempt++) {
     const x = -290 + rnd() * 580;
@@ -233,9 +233,7 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
         dark.box(fx, fz, top, top + 1.35, 0.8, 0.08, fr, DARK);
       }
     }
-    door(x, z, w, d, rot, (rnd() * 4) | 0, (rnd() - 0.5) * (Math.min(w, d) - 2.5), 0.9);
-    windows(x, z, w, d, rot, top - 1.35, 2 + ((rnd() * 4) | 0));
-    if (storeys === 2) windows(x, z, w, d, rot, top - 3.5, 2);
+    facades.push({ x, z, w, d, rot, top, storeys, color });
     // palm-wood roof beams poking through the walls
     if (rnd() < 0.55) {
       const face = rnd() < 0.5 ? 0 : 2;
@@ -252,13 +250,27 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
       const cols: RGB[] = [[0.75, 0.12, 0.08], [0.1, 0.16, 0.42], [0.95, 0.92, 0.85], [0.75, 0.5, 0.12], [0.2, 0.1, 0.08]];
       const col = cols[(rnd() * cols.length) | 0];
       const [fx, fz, fr] = onFace(x, z, w, d, rot, face, along, 0.06);
-      cloth.box(fx, fz, top - 0.8 - rnd() * 0.6, top + 0.6, 1.2 + rnd(), 0.07, fr, col);
+      const width = 0.85 + rnd() * 0.5, low = top - 0.75 - rnd() * 0.55;
+      const trim: RGB = cols[(rnd() * cols.length) | 0];
+      const bands = 11, bh = (top + 0.6 - low) / bands;
+      for (let k = 0; k < bands; k++) {
+        const c2: RGB = k === 0 || k === bands - 1 || k === 5 ? trim : k % 3 === 1 ? [0.85, 0.74, 0.55] : col;
+        cloth.box(fx, fz, low + k * bh, low + (k + 1) * bh, width, 0.06 + (k % 2) * 0.006, fr, c2);
+      }
+      const lc = local(fx, fz, fr);
+      for (let u = -width / 2 + 0.04; u < width / 2; u += 0.07) {
+        const p = lc(u, 0);
+        cloth.box(p[0], p[1], low - 0.09 - rnd() * 0.05, low, 0.025, 0.04, fr, [0.85, 0.76, 0.6]);
+      }
     }
     if (rnd() < 0.12) {
       const [fx, fz] = onFace(x, z, w, d, rot, (rnd() * 4) | 0, (rnd() - 0.5) * 3, 0.55);
       jar(fx, H(fx, fz), fz, 1 + rnd() * 0.3);
     }
   }
+
+  const detail = detailBuilders();
+  addHouseDetails(facades, detail, H);
 
   /* -------- ramparts -------- */
   const rampart = (a: P, b: P, height = 4) => {
@@ -351,14 +363,35 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
     }
     // pointed arch built from voussoir slices
     const half = 1.95, spring = 2.6;
-    for (let i = 0; i < 14; i++) {
-      const u = -half + ((i + 0.5) / 14) * half * 2;
+    for (let i = 0; i < 48; i++) {
+      const u = -half + ((i + 0.5) / 48) * half * 2;
       const archY = spring + Math.sqrt(Math.max(0, (half * 1.35) ** 2 - (Math.abs(u) + half * 0.35) ** 2)) * 0.95;
       const p = L(u, 0);
-      mud.box(p[0], p[1], y + archY, y + 6.6, (half * 2) / 14 + 0.02, 4.6, rot, c, { top: roof });
-      const q = L(u, -2.33), q2 = L(u, 2.33);
-      lime.box(q[0], q[1], y + archY, y + archY + 0.28, (half * 2) / 14, 0.08, rot, [0.85, 0.75, 0.6]);
-      lime.box(q2[0], q2[1], y + archY, y + archY + 0.28, (half * 2) / 14, 0.08, rot, [0.85, 0.75, 0.6]);
+      mud.box(p[0], p[1], y + archY, y + 7, (half * 2) / 48 + 0.01, 4.6, rot, c, { top: roof });
+      // the underside of the vault
+      const w2 = half / 48 + 0.005;
+      const under = [L(u - w2, -2.3), L(u + w2, -2.3), L(u + w2, 2.3), L(u - w2, 2.3)].map((q): V3 => [q[0], y + archY, q[1]]);
+      mud.quad(under[0], under[1], under[2], under[3], [c[0] * 0.8, c[1] * 0.8, c[2] * 0.8]);
+    }
+    // alternating voussoirs and jamb stones on both faces
+    const rise = (u: number) => spring + Math.sqrt(Math.max(0, (half * 1.35) ** 2 - (Math.abs(u) + half * 0.35) ** 2)) * 0.95;
+    for (const face of [-2.36, 2.36]) {
+      const at = (u: number, yy: number): V3 => {
+        const p = L(u, face);
+        return [p[0], y + yy, p[1]];
+      };
+      for (let i = 0; i < 17; i++) {
+        const u0 = -half + (i / 17) * half * 2, u1 = -half + ((i + 0.92) / 17) * half * 2;
+        const c2: RGB = i % 2 ? [1.3, 1.12, 0.92] : [0.82, 0.55, 0.4];
+        const q = [at(u0, rise(u0)), at(u1, rise(u1)), at(u1 * 1.2, rise(u1) + 0.48), at(u0 * 1.2, rise(u0) + 0.48)];
+        lime.quad(q[0], q[1], q[2], q[3], c2);
+        lime.quad(q[3], q[2], q[1], q[0], c2);
+      }
+      for (const s of [-1, 1])
+        for (let k = 0; k < 7; k++) {
+          const p = L(s * (half + (k % 2 ? 0.24 : 0.34)), face);
+          lime.box(p[0], p[1], y - 0.3 + k * 0.43, y + 0.11 + k * 0.43, k % 2 ? 0.48 : 0.7, 0.14, rot, [1.12, 0.98, 0.8], { taper: 0.95 });
+        }
     }
     parapet(x, z, 10.4, 5.2, rot, y + 6.9, c, 0.8);
     for (let u = -4.6; u <= 4.6; u += 1.3) {
@@ -372,7 +405,18 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
       const ang = rot + s * (gi % 2 ? 1.15 : 1.35);
       const hinge = L(s * 1.9, 0);
       const cx = hinge[0] - s * Math.cos(ang) * 0.95, cz = hinge[1] - s * Math.sin(ang) * 0.95;
-      wood.box(cx, cz, y - 0.1, y + 3.3, 1.9, 0.16, ang, [0.65, 0.55, 0.45]);
+      const leaf = local(cx, cz, ang);
+      for (let k = 0; k < 7; k++) {
+        const p = leaf(-0.82 + k * 0.273, 0), t = 0.55 + rnd() * 0.25;
+        wood.box(p[0], p[1], y - 0.1, y + 3.3, 0.258, 0.16, ang, [t, t * 0.85, t * 0.7]);
+      }
+      for (const yy of [0.35, 1.6, 2.85]) {
+        wood.box(cx, cz, y + yy, y + yy + 0.17, 1.9, 0.24, ang, [0.4, 0.33, 0.27]);
+        for (let k = 0; k < 7; k++) {
+          const p = leaf(-0.82 + k * 0.273, 0);
+          dark.box(p[0], p[1], y + yy + 0.05, y + yy + 0.12, 0.07, 0.28, ang, [0.12, 0.1, 0.09], { taper: 0.6 });
+        }
+      }
     }
     for (const s of [-1, 1]) {
       const p = L(s * 2.8, -2.75);
@@ -552,6 +596,33 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
           cloth.lathe(p[0], H(p[0], p[1]), p[1], [[0.3, 0], [0.42, 0.2], [0.3, 0.55], [0.1, 0.68], [0, 0.66]], 8, [0.6, 0.48, 0.3]);
       }
     }
+    // wares laid out around the stalls: woven baskets heaped with dates, grain, spice and fruit
+    const goods: RGB[] = [[0.42, 0.14, 0.03], [0.85, 0.6, 0.18], [0.75, 0.1, 0.02], [0.28, 0.36, 0.08], [0.9, 0.78, 0.5], [0.3, 0.07, 0.03]];
+    const basket = (x: number, z: number) => {
+      const y = H(x, z), r = 0.24 + rnd() * 0.14, c = goods[(rnd() * goods.length) | 0];
+      pot.lathe(x, y, z, [[r * 0.72, 0], [r, 0.2], [r * 1.08, 0.24], [r * 0.96, 0.26]], 14, [1.15, 0.85, 0.45]);
+      pot.lathe(x, y, z, [[r * 0.96, 0.22], [r * 0.6, 0.34], [0, 0.4]], 14, [c[0] * 0.8, c[1] * 0.8, c[2] * 0.8]);
+      for (let k = 0; k < 26; k++) {
+        const a = rnd() * 6.3, d = Math.sqrt(rnd()) * r * 0.8, t = 0.8 + rnd() * 0.5;
+        const hy = y + 0.25 + (1 - d / r) * 0.15;
+        pot.lathe(x + Math.cos(a) * d, hy, z + Math.sin(a) * d, [[0, 0], [0.035, 0.025], [0, 0.06]], 6, [c[0] * t, c[1] * t, c[2] * t]);
+      }
+    };
+    for (let n = 0; n < 34; n++) {
+      const a = rnd() * Math.PI * 2, r = 0.3 + rnd() * 0.55;
+      const x = SQUARE.c[0] + Math.cos(a) * r * SQUARE.rx, z = SQUARE.c[1] + Math.sin(a) * r * SQUARE.rz;
+      if (Math.abs(x) < 6 || lineDist(x, z, STREETS[1].pts) < 3.8 || lineDist(x, z, CANAL) < 3) continue;
+      const rot = rnd() * 3, L = local(x, z, rot), y = H(x, z);
+      const rug = cols[(rnd() * cols.length) | 0];
+      cloth.box(x, z, y - 0.05, y + 0.035, 2.3, 1.5, rot, rug);
+      cloth.box(x, z, y - 0.05, y + 0.042, 1.9, 1.15, rot, [0.82, 0.68, 0.48]);
+      cloth.box(x, z, y - 0.05, y + 0.048, 1.5, 0.8, rot, rug);
+      const count = 3 + ((rnd() * 4) | 0);
+      for (let k = 0; k < count; k++) {
+        const p = L(-0.8 + (k % 3) * 0.8, k < 3 ? -0.3 : 0.4);
+        basket(p[0], p[1]);
+      }
+    }
     // dressed-stone lining of the seguia where it crosses the town
     for (let i = 0; i < CANAL.length - 1; i++) {
       const a = CANAL[i], b = CANAL[i + 1];
@@ -602,17 +673,42 @@ export function buildTown(tex: TextureSet, uniforms: Record<string, THREE.IUnifo
 
   const group = new THREE.Group();
   const mats = {
-    mud: pbrMaterial(tex.mud, uniforms),
-    roof: pbrMaterial(tex.earth, uniforms),
+    mud: pbrMaterial(tex.mud, uniforms, {}, 1),
+    roof: pbrMaterial(tex.earth, uniforms, {}, 0.6),
     wood: pbrMaterial(tex.wood, uniforms),
-    lime: pbrMaterial(tex.lime, uniforms),
+    lime: pbrMaterial(tex.lime, uniforms, {}, 0.7),
     cloth: pbrMaterial(tex.cloth, uniforms),
     pot: pbrMaterial(tex.earth, uniforms, { roughness: 0.7 }),
   };
-  group.add(mud.mesh(mats.mud), roof.mesh(mats.roof), wood.mesh(mats.wood), lime.mesh(mats.lime), cloth.mesh(mats.cloth), pot.mesh(mats.pot));
-  const dm = dark.mesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, envMapIntensity: 0.3 }));
-  dm.castShadow = false;
-  group.add(dm);
+  const darkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, envMapIntensity: 0.3 });
+  const solids: THREE.Mesh[] = [];
+  for (const [b, m] of [[mud, mats.mud], [roof, mats.roof], [wood, mats.wood], [lime, mats.lime], [cloth, mats.cloth], [pot, mats.pot]] as const) {
+    const meshes = b.tiles(m, 80);
+    solids.push(...meshes);
+    group.add(...meshes);
+  }
+  for (const m of dark.tiles(darkMat, 80)) {
+    m.castShadow = false;
+    group.add(m);
+  }
 
-  return { group, houses, mats, count: clamp(houses.length, 0, 9999) };
+  // fine architecture, only drawn when the visitor is close enough to see it
+  const detailMats: Record<keyof typeof detail, THREE.Material> = {
+    wood: mats.wood, stone: pbrMaterial(tex.rock, uniforms, {}, 0.5), brick: mats.mud, dark: darkMat,
+    paint: pbrMaterial(tex.wood, uniforms, { roughness: 0.75 }), cloth: mats.cloth,
+    mat: pbrMaterial(tex.cloth, uniforms), plaster: mats.mud, pot: mats.pot,
+  };
+  // painted timber keeps the plank grain but not the brown of the wood albedo
+  (detailMats.paint as THREE.MeshStandardMaterial).map = tex.lime.map;
+  const details: THREE.Mesh[] = [];
+  for (const key of Object.keys(detail) as (keyof typeof detail)[]) {
+    for (const m of detail[key].tiles(detailMats[key], 45)) {
+      if (key === "dark" || key === "brick") m.castShadow = false;
+      group.add(m);
+      details.push(m);
+      if (key === "plaster" || key === "pot") solids.push(m);
+    }
+  }
+
+  return { group, houses, mats, solids, details, count: clamp(houses.length, 0, 9999) };
 }

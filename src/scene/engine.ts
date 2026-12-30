@@ -8,6 +8,10 @@ import { buildVegetation } from "./vegetation";
 import { buildLife, buildWater } from "./life";
 import { CANAL, OUED } from "./layout";
 import { Post } from "./post";
+import { Collision } from "./collision";
+import { GroundDetail } from "./ground";
+import { Walker } from "./walker";
+import type { LodSet } from "./lod";
 
 export interface Settings {
   hour: number;
@@ -52,6 +56,13 @@ export class Engine {
   onUserMove?: () => void;
 
   private sky: Sky;
+  mode: "walk" | "orbit" = "walk";
+  walker: Walker;
+  collision: Collision;
+  onGuide?: (on: boolean) => void;
+  private ground?: GroundDetail;
+  private lods: { set: LodSet; r: number[] }[] = [];
+  private details: THREE.Mesh[] = [];
   private post!: Post;
   private sun = new THREE.DirectionalLight(0xffffff, 1);
   private bounce = new THREE.HemisphereLight(0x6f86a8, 0xa87448, 0.5);
@@ -97,6 +108,11 @@ export class Engine {
       this.onUserMove?.();
     });
     this.sky = new Sky(this.renderer);
+    const h = (x: number, z: number) => this.terrain.height(x, z);
+    this.collision = new Collision(h);
+    this.walker = new Walker(this.renderer.domElement, h);
+    this.walker.onGuide = (on) => this.onGuide?.(on);
+    this.controls.enabled = false;
     const v = VIEWS[0];
     this.camera.position.set(...v.pos);
     this.controls.target.set(...v.target);
@@ -108,7 +124,7 @@ export class Engine {
   private keyDown = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     const k = e.key.toLowerCase();
-    if ("wasdqe".includes(k) || k === "shift") this.keys.add(k);
+    if (this.mode === "orbit" && ("wasdqe".includes(k) || k === "shift")) this.keys.add(k);
   };
   private keyUp = (e: KeyboardEvent) => this.keys.delete(e.key.toLowerCase());
   private blur = () => this.keys.clear();
@@ -136,18 +152,32 @@ export class Engine {
     await step(0.85, "Loading camels and filling the market");
     this.life = buildLife(this.terrain);
     this.scene.add(this.life.group);
+    await step(0.89, "Laying out the paths you can walk");
+    for (const m of [...town.solids, veg.gardenWalls]) this.collision.addGeometry(m.geometry);
+    for (const t of veg.trunks) this.collision.circle(t.x, t.z, t.r);
+    this.ground = new GroundDetail(this.terrain, this.collision);
+    this.scene.add(this.ground.group);
+    this.details = town.details;
+    for (const m of this.details) m.geometry.computeBoundingSphere();
+    this.lods = [
+      { set: veg.palmLod, r: [34, 62, 105] },
+      { set: veg.treeLod, r: [26, 48, 85] },
+      { set: veg.grassLod, r: [18, 34, 60] },
+    ];
+    this.walker.collision = this.collision;
+    this.walker.reset();
     this.scene.add(buildWater(this.terrain, this.uniforms, [{ pts: CANAL, w: 1.3 }, { pts: OUED, w: 9, y: -4.85 }]));
     await step(0.92, "Seeding volumetric clouds");
     this.post = new Post(this.renderer, this.sky.target.texture, this.uniforms);
 
     this.sun.castShadow = true;
-    this.sun.shadow.bias = -0.0002;
     this.scene.add(this.sun, this.sun.target, this.bounce);
     this.resize();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(this.host);
     this.apply(this.settings, true);
     await step(0.97, "Lighting the sky");
+    this.setMode(this.mode);
     this.last = performance.now();
     this.loop();
   }
@@ -159,9 +189,7 @@ export class Engine {
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
-    // keep the town framed on narrow screens
-    this.camera.fov = w / h < 1 ? 66 : 46;
-    this.camera.updateProjectionMatrix();
+    this.lens();
     this.post?.setSize(Math.floor(w * dpr), Math.floor(h * dpr), q === 0 ? 0 : 4);
     const size = q === 0 ? 2048 : 4096;
     if (this.sun.shadow.mapSize.x !== size) {
@@ -169,6 +197,40 @@ export class Engine {
       this.sun.shadow.map?.dispose();
       this.sun.shadow.map = null;
       this.shadowKey = "";
+    }
+  }
+
+  private lens() {
+    const narrow = this.camera.aspect < 1, walk = this.mode === "walk";
+    // keep the town framed on narrow screens
+    this.camera.fov = walk ? (narrow ? 82 : 64) : narrow ? 66 : 46;
+    this.camera.near = walk ? 0.12 : 1;
+    this.camera.updateProjectionMatrix();
+  }
+
+  setMode(mode: "walk" | "orbit") {
+    const changed = mode !== this.mode;
+    this.mode = mode;
+    this.walker.active = mode === "walk";
+    this.controls.enabled = mode === "orbit";
+    this.flight = null;
+    this.tour = false;
+    this.keys.clear();
+    if (mode === "orbit") {
+      if (document.pointerLockElement) document.exitPointerLock();
+      this.walker.setGuide(false);
+      if (changed) {
+        // start the overview from where the visitor was standing
+        const w = this.walker, y = this.terrain.height(w.x, w.z);
+        this.controls.target.set(w.x, y + 2, w.z);
+        this.camera.position.set(w.x - Math.sin(w.yaw) * 45, y + 30, w.z + Math.cos(w.yaw) * 45);
+      }
+    } else this.camera.rotation.order = "YXZ";
+    this.shadowKey = "";
+    this.lens();
+    if (this.post) {
+      this.updateExposure();
+      this.post.cut();
     }
   }
 
@@ -191,7 +253,12 @@ export class Engine {
   private updateExposure() {
     const y = this.uniforms.uSun.value.y as number;
     const auto = THREE.MathUtils.lerp(1.9, 0.62, THREE.MathUtils.smoothstep(y, -0.02, 0.6));
-    this.post.grade.uniforms.uExposure.value = auto * this.settings.exposure;
+    // eyes adapt to the shade between the walls when on foot
+    const walk = this.mode === "walk";
+    this.post.grade.uniforms.uExposure.value = auto * this.settings.exposure * (walk ? 1.12 : 1);
+    this.bounce.intensity = (0.2 + 1.15 * Math.max(0, y)) * (walk ? 1.7 : 1);
+    this.bounce.color.set(walk ? 0xa9a8a8 : 0x6f86a8);
+    this.bounce.groundColor.set(walk ? 0xc28a55 : 0xa87448);
   }
 
   private updateSun(hour: number) {
@@ -202,7 +269,6 @@ export class Engine {
     this.uniforms.uSunCol.value.copy(col);
     this.scene.environment = this.sky.update(dir);
     this.scene.environmentIntensity = 1.25;
-    this.bounce.intensity = 0.2 + 1.15 * Math.max(0, dir.y);
     const max = Math.max(col.r, col.g, col.b, 1e-4);
     this.sun.color.copy(col).multiplyScalar(1 / max);
     this.sun.intensity = max * SUN_E * 0.62;
@@ -210,6 +276,7 @@ export class Engine {
   }
 
   flyTo(i: number, dur = 4.2) {
+    if (this.mode === "walk") this.setMode("orbit");
     const v = VIEWS[i];
     const p1 = new THREE.Vector3(...v.pos), q1 = new THREE.Vector3(...v.target);
     const dist = this.camera.position.distanceTo(p1);
@@ -220,6 +287,7 @@ export class Engine {
   }
 
   setTour(on: boolean) {
+    if (on && this.mode === "walk") this.setMode("orbit");
     this.tour = on;
     this.tourHold = 0;
     if (on) this.flyTo(this.tourIndex, 6);
@@ -230,27 +298,47 @@ export class Engine {
   }
 
   private updateShadow() {
+    const walk = this.mode === "walk";
     const tgt = this.controls.target;
     const dist = this.camera.position.distanceTo(tgt);
-    const ext = Math.round(THREE.MathUtils.clamp(dist * 0.85, 70, 620) / 30) * 30;
+    // on foot: a small, sharp shadow map centred just ahead of the visitor
+    const ext = walk ? 64 : Math.round(THREE.MathUtils.clamp(dist * 0.85, 70, 620) / 30) * 30;
     const snap = ext / 8;
-    const cx = Math.round(tgt.x / snap) * snap, cz = Math.round(tgt.z / snap) * snap;
+    const fx = walk ? this.walker.x + Math.sin(this.walker.yaw) * 34 : tgt.x;
+    const fz = walk ? this.walker.z - Math.cos(this.walker.yaw) * 34 : tgt.z;
+    const cx = Math.round(fx / snap) * snap, cz = Math.round(fz / snap) * snap;
     const key = `${ext},${cx},${cz},${this.envHour.toFixed(2)}`;
     // refresh when the frustum changes, and periodically for moving caravans
     if (key === this.shadowKey && this.frames % 8 !== 0) return;
     this.shadowKey = key;
-    const dir = this.uniforms.uSun.value as THREE.Vector3;
-    const d = dir.clone();
+    const d = (this.uniforms.uSun.value as THREE.Vector3).clone();
     d.y = Math.max(d.y, 0.06);
     d.normalize();
-    this.sun.target.position.set(cx, 0, cz);
-    this.sun.position.set(cx, 0, cz).addScaledVector(d, 1500);
+    const base = walk ? this.terrain.height(cx, cz) : 0;
+    const back = walk ? 320 : 1500;
+    this.sun.target.position.set(cx, base, cz);
+    this.sun.position.set(cx, base, cz).addScaledVector(d, back);
     const c = this.sun.shadow.camera;
     c.left = -ext; c.right = ext; c.top = ext; c.bottom = -ext;
-    c.near = 500; c.far = 2600;
+    c.near = walk ? 100 : 500;
+    c.far = walk ? 520 : 2600;
     c.updateProjectionMatrix();
+    this.sun.shadow.bias = walk ? -0.00009 : -0.0002;
     this.sun.shadow.normalBias = (ext / this.sun.shadow.mapSize.x) * 1.8;
     this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  /** swap plant models and fine architecture according to distance */
+  private updateDetail() {
+    const p = this.camera.position, q = this.settings.quality;
+    const high = p.y - this.terrain.height(p.x, p.z) > 45;
+    for (const l of this.lods) if (l.set.update(p, high ? 0 : l.r[q])) this.shadowKey = "";
+    const range = [55, 100, 170][q];
+    for (const m of this.details) {
+      const s = m.geometry.boundingSphere!;
+      m.visible = s.center.distanceTo(p) - s.radius < range;
+    }
+    this.ground?.update(p, this.uniforms.uTime.value);
   }
 
   private loop = () => {
@@ -270,7 +358,9 @@ export class Engine {
     }
 
     const cam = this.camera, tgt = this.controls.target;
-    if (this.flight) {
+    if (this.mode === "walk") {
+      this.walker.update(dt, cam);
+    } else if (this.flight) {
       const f = this.flight;
       f.t += dt / f.dur;
       const t = Math.min(1, f.t);
@@ -309,18 +399,21 @@ export class Engine {
       this.flight = null;
       this.tour = false;
     }
-    if (!this.flight) this.controls.update();
-    else cam.lookAt(tgt);
-    const ground = this.terrain.height(cam.position.x, cam.position.z) + 1.9;
-    if (cam.position.y < ground) cam.position.y = ground;
-    if (cam.position.y > 1200) cam.position.y = 1200;
-    cam.lookAt(tgt);
+    if (this.mode === "orbit") {
+      if (!this.flight) this.controls.update();
+      else cam.lookAt(tgt);
+      const ground = this.terrain.height(cam.position.x, cam.position.z) + 1.9;
+      if (cam.position.y < ground) cam.position.y = ground;
+      if (cam.position.y > 1200) cam.position.y = 1200;
+      cam.lookAt(tgt);
+    }
     cam.updateMatrixWorld();
     this.uniforms.uSunView.value.copy(this.uniforms.uSun.value).transformDirection(cam.matrixWorldInverse);
 
+    this.updateDetail();
     this.updateShadow();
     // shutter: fraction of the inter-frame motion, normalised to a 1/48 s exposure
-    const shutter = this.settings.motionBlur > 0 ? this.settings.motionBlur * Math.min(2, 1 / 48 / Math.max(dt, 1 / 240)) * 1.6 : 0;
+    const shutter = this.settings.motionBlur > 0 ? this.settings.motionBlur * Math.min(2, 1 / 48 / Math.max(dt, 1 / 240)) * (this.mode === "walk" ? 0.35 : 1.6) : 0;
     this.post.render(this.scene, cam, shutter);
     this.onFrame?.(this);
   };
@@ -333,6 +426,7 @@ export class Engine {
     window.removeEventListener("keyup", this.keyUp);
     window.removeEventListener("blur", this.blur);
     this.controls.dispose();
+    this.walker.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

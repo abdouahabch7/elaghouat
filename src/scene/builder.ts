@@ -126,4 +126,23 @@ export class Builder {
     m.receiveShadow = true;
     return m;
   }
+
+  /** Split into spatial tiles so that off-screen parts are culled */
+  tiles(material: THREE.Material, size = 60) {
+    const buckets = new Map<string, Builder>();
+    for (let t = 0; t < this.pos.length / 3; t += 3) {
+      const x = (this.pos[t * 3] + this.pos[t * 3 + 3] + this.pos[t * 3 + 6]) / 3;
+      const z = (this.pos[t * 3 + 2] + this.pos[t * 3 + 5] + this.pos[t * 3 + 8]) / 3;
+      const k = `${Math.floor(x / size)},${Math.floor(z / size)}`;
+      let b = buckets.get(k);
+      if (!b) buckets.set(k, (b = new Builder(this.texScale)));
+      for (let n = t * 3; n < t * 3 + 9; n++) {
+        b.pos.push(this.pos[n]);
+        b.nrm.push(this.nrm[n]);
+        b.col.push(this.col[n]);
+      }
+      for (let n = t * 2; n < t * 2 + 6; n++) b.uv.push(this.uv[n]);
+    }
+    return [...buckets.values()].map((b) => b.mesh(material));
+  }
 }

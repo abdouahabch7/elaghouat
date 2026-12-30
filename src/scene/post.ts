@@ -372,6 +372,10 @@ export class Post {
   private viewProj = new THREE.Matrix4();
   private invViewProj = new THREE.Matrix4();
   private first = true;
+  /** forget the previous frame, e.g. after the camera jumps */
+  cut() {
+    this.first = true;
+  }
 
   shared: Record<string, THREE.IUniform>;
   cloud: THREE.ShaderMaterial;

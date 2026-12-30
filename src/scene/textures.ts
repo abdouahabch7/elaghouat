@@ -55,7 +55,7 @@ export function createTextures(): TextureSet {
 
   // Sun-dried mud brick with eroded mud render (texture covers ~3 m)
   const brickTone = Array.from({ length: 2048 }, () => rnd());
-  const mud = make(S, 5, (u, v) => {
+  const mud = make(S, 3.2, (u, v) => {
     const warp = tfbm(u, v, 8, 4, 3) - 0.5;
     const rows = 34;
     const vv = v * rows + warp * 0.55;
@@ -65,14 +65,14 @@ export function createTextures(): TextureSet {
     const by = vv - row;
     const mortar = 1 - smoothstep(0.03, 0.12, Math.min(bx, 1 - bx) * 0.55) * smoothstep(0.05, 0.2, Math.min(by, 1 - by));
     const tone = brickTone[(((row % rows) + rows) % rows) * 14 + ((Math.floor(uu) % 14) + 14) % 14];
-    const plaster = smoothstep(0.4, 0.58, tfbm(u, v, 5, 5, 11));
+    const plaster = smoothstep(0.3, 0.52, tfbm(u, v, 5, 5, 11));
     const grain = tfbm(u, v, 64, 3, 5);
     const stain = tfbm(u * 1, v, 3, 4, 21);
     const straw = tfbm(u, v, 128, 2, 9) > 0.7 ? 1 : 0;
-    const brickH = (1 - mortar) * (0.6 + tone * 0.25) + grain * 0.22;
+    const brickH = (1 - mortar) * (0.66 + tone * 0.16) + grain * 0.2;
     const plasterH = 0.95 + tfbm(u, v, 24, 4, 13) * 0.35;
     const k = 0.83 + grain * 0.34 + (stain - 0.5) * 0.2;
-    const bc = mortar > 0.5 ? rgb(166, 129, 93, k) : rgb(166 + tone * 28, 124 + tone * 22, 87 + tone * 14, k);
+    const bc = mortar > 0.5 ? rgb(171, 133, 96, k) : rgb(167 + tone * 18, 126 + tone * 15, 89 + tone * 10, k);
     const pc = rgb(183, 142, 102, k);
     const c: [number, number, number] = [
       bc[0] + (pc[0] - bc[0]) * plaster + straw * 22,
@@ -87,8 +87,8 @@ export function createTextures(): TextureSet {
     const g = tfbm(u, v, 96, 2, 33);
     const crack = 1 - smoothstep(0.0, 0.025, Math.abs(tfbm(u, v, 9, 4, 35) - 0.5));
     const peb = smoothstep(0.7, 0.78, tfbm(u, v, 40, 2, 37));
-    const k = 0.74 + a * 0.42 + (g - 0.5) * 0.3 - crack * 0.14 + peb * 0.12;
-    return { h: a * 1.2 + g * 0.25 + peb * 0.5 - crack * 0.3, c: rgb(178, 140, 102, k), r: 0.95 };
+    const k = 0.74 + a * 0.42 + (g - 0.5) * 0.3 - crack * 0.04 + peb * 0.12;
+    return { h: a * 0.8 + g * 0.3 + peb * 0.6 - crack * 0.06, c: rgb(178, 140, 102, k), r: 0.95 };
   });
 
   const sand = make(S, 3.5, (u, v) => {
@@ -162,22 +162,22 @@ export function frondTexture() {
   const rnd = mulberry32(12);
   return canvasTex(256, 512, (g) => {
     g.lineCap = "round";
-    for (let i = 0; i < 70; i++) {
-      const y = 500 - i * 6.8;
+    for (let i = 0; i < 52; i++) {
+      const y = 502 - i * 9.3;
       for (const s of [-1, 1]) {
-        const len = 122 * Math.sin(Math.min(1, (i + 6) / 76) * Math.PI * 0.86) + 16;
+        const len = 122 * Math.sin(Math.min(1, (i + 5) / 56) * Math.PI * 0.86) + 16;
         const tipX = 128 + s * len * (0.86 + rnd() * 0.14);
-        const tipY = y - len * (0.55 + rnd() * 0.25);
-        const gr = 92 + rnd() * 45;
-        g.fillStyle = `rgb(${gr * (0.68 + rnd() * 0.25)},${gr + 14},${gr * 0.46})`;
+        const tipY = y - len * (0.6 + rnd() * 0.3);
+        const gr = 82 + rnd() * 42;
+        g.strokeStyle = `rgb(${gr * (0.64 + rnd() * 0.22)},${gr + 12},${gr * 0.45})`;
+        g.lineWidth = 3.6;
         g.beginPath();
-        g.moveTo(128, y + 5);
-        g.quadraticCurveTo(128 + s * len * 0.5, y - len * 0.14, tipX, tipY);
-        g.quadraticCurveTo(128 + s * len * 0.38, y - len * 0.36, 128, y - 4);
-        g.fill();
+        g.moveTo(128, y);
+        g.quadraticCurveTo(128 + s * len * 0.45, y - len * 0.24, tipX, tipY);
+        g.stroke();
       }
     }
-    g.strokeStyle = "#a89a55";
+    g.strokeStyle = "#9a8c4a";
     g.lineWidth = 7;
     g.beginPath();
     g.moveTo(128, 512);
